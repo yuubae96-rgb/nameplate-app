@@ -57,11 +57,16 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 <img id="referenceZoomImage" alt="拡大したカラー基準画像">
 <p id="referenceZoomCaption"></p>
 </dialog>
+<button id="miraiStopJob" type="button" class="btn navy" hidden>この動画の処理を中止する</button>
+<button id="miraiPurgeJob" type="button" class="btn" hidden>この動画のクラウドデータをすべて削除</button>
+<p><button id="miraiManageJobs" type="button" class="btn">過去の処理データを管理する</button></p>
+<button id="miraiPurgeHistory" type="button" class="btn" hidden>終了した全ジョブのデータを削除</button>
+<p id="miraiControlsStatus" class="status" role="status"></p>
 <button id="miraiNewJob" type="button" class="btn" hidden>別の動画を選ぶ</button>
 <p id="miraiBackground" class="notice" hidden>クラウドが処理を受け付けました。YouTubeなどに切り替えても処理は続きます。このページに戻ると最新の状況を確認できます。</p>
 <p class="footerNote">予想終了時刻は動画尺からの仮目安です（動画尺の10倍、最低10分として計算）。ショット数や処理の混雑によって前後します。</p>
 <button id="miraiCloudDownload" type="button" class="btn green" hidden>カラー動画をダウンロード</button>
 </section>
 </main></div>
-<script src="./mirai-cloud.js?v=20261129-status2" defer></script>
+<script src="./mirai-cloud.js?v=20261129-job-controls1" defer></script>
 </body></html>
