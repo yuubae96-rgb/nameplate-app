@@ -30,7 +30,7 @@ CONFIG
 gcloud builds submit "$build_dir" --project="$project" --region="$region" --config="$build_dir/cloudbuild.yaml"
 gcloud beta run jobs deploy "$job" --project="$project" --region="$region" \
     --image="$image" --gpu=1 --gpu-type=nvidia-l4 --no-gpu-zonal-redundancy \
-    --cpu=4 --memory=16Gi --max-retries=0 --task-timeout=10m \
+    --cpu=4 --memory=16Gi --max-retries=0 --task-timeout=20m \
     --add-volume="name=input,type=cloud-storage,bucket=$bucket,readonly=true" \
     --add-volume-mount="volume=input,mount-path=/input" \
     --set-env-vars="MIRAI_INPUT=/input/$object,MIRAI_LABEL=$label"
