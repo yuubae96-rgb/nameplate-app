@@ -103,8 +103,34 @@ def warp_chroma(frame, reference):
     return cv2.remap(chroma, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
+class StaticBackground:
+    """Keep chroma at stable screen locations until motion invalidates it."""
+
+    def __init__(self):
+        self.gray = None
+
+    def apply(self, lab, objects):
+        gray = cv2.GaussianBlur(lab[:, :, 0], (5, 5), 0)
+        chroma = lab[:, :, 1:]
+        if self.gray is None:
+            self.gray = gray.copy()
+            self.color = chroma.copy()
+            self.age = np.zeros(gray.shape, dtype=np.uint8)
+        changed = cv2.absdiff(self.gray, gray) > 8
+        for mask in objects.values():
+            changed |= mask
+        changed = cv2.dilate(changed.astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+        self.age = cv2.add(self.age, 1)
+        self.age[changed] = 0
+        refresh = self.age <= 3
+        self.gray[refresh] = gray[refresh]
+        self.color[refresh] = chroma[refresh]
+        chroma[~refresh] = self.color[~refresh]
+
+
 def write_frames(process, video, shot, references, dimensions, masks=None):
     anchors = {}
+    background = StaticBackground() if masks is not None else None
     cap = cv2.VideoCapture(str(video))
     indices = sorted(references)
     count = 0
@@ -136,6 +162,7 @@ def write_frames(process, video, shot, references, dimensions, masks=None):
                 frame_index, objects = next(masks)
                 if frame_index != index - shot["start"]:
                     raise ValueError("Tracking and render indices differ")
+                background.apply(lab, objects)
                 stabilize(lab[:, :, 1:], objects, anchors, index in references)
             process.stdin.write(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR).tobytes())
             count += 1
