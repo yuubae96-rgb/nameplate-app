@@ -1,0 +1,58 @@
+name: Mirai Cloud deployment
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mirai-cloud-backend/**'
+      - '.github/workflows/mirai-deploy.yml'
+permissions:
+  contents: read
+concurrency:
+  group: mirai-cloud-production
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check mirai-cloud.js
+      - name: Validate backend source
+        run: |
+          test -f mirai-cloud-backend/Dockerfile
+          test -f mirai-cloud-backend/cloud_web.py
+          test -f mirai-cloud-backend/cloud_worker.py
+          python -m compileall -q mirai-cloud-backend
+          test -f mirai-cloud-backend/tests/test_deployment.py
+          python -m unittest discover -s mirai-cloud-backend/tests
+  deploy:
+    needs: validate
+    if: ${{ vars.MIRAI_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: mirai-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.MIRAI_WIF_PROVIDER }}
+          service_account: ${{ vars.MIRAI_DEPLOY_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Build and deploy
+        env:
+          PROJECT: ${{ vars.MIRAI_PROJECT }}
+          REGION: asia-southeast1
+          IMAGE_REPO: ${{ vars.MIRAI_IMAGE_REPO }}
+          SERVICE: ${{ vars.MIRAI_WEB_SERVICE }}
+          JOB: ${{ vars.MIRAI_GPU_JOB }}
+        run: |
+          set -euo pipefail
+          : "${PROJECT:?}" "${IMAGE_REPO:?}" "${SERVICE:?}" "${JOB:?}"
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${IMAGE_REPO}/mirai:${GITHUB_SHA}"
+          gcloud builds submit mirai-cloud-backend --project="$PROJECT" --tag="$IMAGE"
+          gcloud run jobs update "$JOB" --project="$PROJECT" --region="$REGION" --image="$IMAGE"
+          gcloud run services update "$SERVICE" --project="$PROJECT" --region="$REGION" --image="$IMAGE"
+          gcloud run jobs describe "$JOB" --project="$PROJECT" --region="$REGION" --format='value(name)'
+          gcloud run services describe "$SERVICE" --project="$PROJECT" --region="$REGION" --format='value(status.url)'
