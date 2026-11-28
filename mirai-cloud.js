@@ -155,6 +155,149 @@
     return reply;
   }
 
+  const gallery = document.getElementById('referenceGallery');
+  const shotSelect = document.getElementById('referenceShot');
+  const galleryStatus = document.getElementById('referenceGalleryStatus');
+  const referenceGrid = document.getElementById('referenceGrid');
+  const zoom = document.getElementById('referenceZoom');
+  const zoomImage = document.getElementById('referenceZoomImage');
+  const zoomCaption = document.getElementById('referenceZoomCaption');
+  const cards = new Map();
+  let galleryRequest;
+  let galleryRefreshAt = 0;
+  let galleryShots = [];
+  let gallerySupported;
+  let displayedShot;
+  const referencePath = () => '/jobs/' + id + '/references';
+
+  function showShot() {
+    const shot = galleryShots.find(item => String(item.shot) === shotSelect.value);
+    if (displayedShot !== shot?.shot) {
+      referenceGrid.replaceChildren();
+      for (const card of cards.values()) {
+        referenceObserver.unobserve(card.figure);
+        if (card.url) URL.revokeObjectURL(card.url);
+      }
+      cards.clear();
+      displayedShot = shot?.shot;
+    }
+    if (!shot) return;
+    const accepted = shot.images.filter(image => image.accepted).length;
+    const total = shot.planned === null ? '' : ' / ' + shot.planned;
+    galleryStatus.textContent = '彩色済み ' + shot.images.length + total + '枚 · 採用済み ' + accepted + '枚';
+
+    for (const reference of shot.images) {
+      const cardKey = reference.name.match(/^shot-\d+-frame-\d+/)?.[0];
+      if (!cardKey || cards.get(cardKey)?.name === reference.name) continue;
+      const previous = cards.get(cardKey);
+      if (previous) {
+        referenceObserver.unobserve(previous.figure);
+        if (previous.url) URL.revokeObjectURL(previous.url);
+      }
+      const figure = document.createElement('figure');
+      const button = document.createElement('button');
+      const image = document.createElement('img');
+      const caption = document.createElement('figcaption');
+      const label = 'フレーム ' + (reference.frame + 1) +
+        (reference.accepted ? ' · 採用済み' : ' · 採用前');
+      image.alt = label;
+      image.decoding = 'async';
+      button.type = 'button';
+      button.className = 'referenceImage';
+      button.disabled = true;
+      button.append(image);
+      caption.textContent = label + ' · 読み込み中';
+      figure.append(button, caption);
+      if (previous) previous.figure.replaceWith(figure);
+      else {
+        const next = [...cards.keys()].sort().find(key => key > cardKey);
+        referenceGrid.insertBefore(figure, next ? cards.get(next).figure : null);
+      }
+      const card = {name: reference.name, figure};
+      cards.set(cardKey, card);
+      referenceObserver.observe(figure);
+      card.load = async () => {
+        try {
+          const response = await request(referencePath() + '/' + encodeURIComponent(reference.name));
+          const blob = await response.blob();
+          if (cards.get(cardKey) !== card) return;
+          card.url = URL.createObjectURL(blob);
+          image.src = card.url;
+          caption.textContent = label;
+          button.disabled = false;
+          button.onclick = () => {
+            zoomImage.src = card.url;
+            zoomCaption.textContent = label;
+            zoom.showModal();
+          };
+        } catch {
+          if (cards.get(cardKey) !== card) return;
+          caption.textContent = label + ' · 再読み込み';
+          button.disabled = false;
+          button.textContent = '画像を再読み込み';
+          button.onclick = () => {
+            button.replaceChildren(image);
+            button.disabled = true;
+            card.load();
+          };
+        }
+      };
+    }
+  }
+
+  const referenceObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      referenceObserver.unobserve(entry.target);
+      const card = [...cards.values()].find(item => item.figure === entry.target);
+      card?.load();
+    }
+  }, {rootMargin: '120px'});
+
+  async function refreshGallery(force = false) {
+    if (gallerySupported === false || !id || galleryRequest ||
+        (gallerySupported && !gallery.open && !force) ||
+        (!force && Date.now() < galleryRefreshAt)) return;
+    galleryRefreshAt = Date.now() + 12_000;
+    galleryRequest = request(referencePath());
+    try {
+      const {shots} = await (await galleryRequest).json();
+      gallerySupported = true;
+      gallery.hidden = false;
+      const selected = shotSelect.value;
+      galleryShots = shots;
+      shotSelect.replaceChildren(...shots.map(shot => {
+        const option = document.createElement('option');
+        option.value = String(shot.shot);
+        const time = seconds => new Date(seconds * 1000).toISOString().slice(11, 19);
+        const range = Number.isFinite(shot.startSeconds) && Number.isFinite(shot.endSeconds)
+          ? '（' + time(shot.startSeconds) + '〜' + time(shot.endSeconds) + '）' : '';
+        option.textContent = '場面 ' + (shot.shot + 1) + ' ' + range;
+        return option;
+      }));
+      if (shots.some(shot => String(shot.shot) === selected)) shotSelect.value = selected;
+      shotSelect.disabled = shots.length === 0;
+      if (!shots.length) galleryStatus.textContent = '基準画像の準備を待っています。';
+      showShot();
+    } catch (error) {
+      if (!gallerySupported && error.message.includes('HTTP 404')) {
+        gallerySupported = false;
+        return;
+      }
+      galleryStatus.textContent = '基準画像を取得できませんでした。時間をおいて開き直してください。';
+    } finally {
+      galleryRequest = null;
+    }
+  }
+
+  shotSelect.onchange = showShot;
+  gallery.ontoggle = () => {
+    if (gallery.open) {
+      if (!galleryShots.length) galleryStatus.textContent = '基準画像を取得しています…';
+      refreshGallery(true);
+    }
+  };
+
   start.onclick = async () => {
     const file = fileInput.files[0];
     key = keyInput.value.trim();
@@ -204,7 +347,10 @@
           newJob.hidden = false;
           throw new Error('カラー化処理が失敗しました。');
         }
-        if (state === 'completed') break;
+        if (state === 'completed') {
+          refreshGallery(true);
+          break;
+        }
         if (state === 'cancelled' || state === 'deleted') {
           newJob.hidden = false;
           throw new Error(state === 'cancelled' ? '処理は中止されました。' : '完成動画は削除されました。');
@@ -217,6 +363,7 @@
           backgroundNotice.hidden = false;
           status.textContent = 'クラウドで処理中です。工程情報を待っています…';
           showProgress(jobInfo.progress);
+          refreshGallery();
         } else if (state === 'cancelling') {
           status.textContent = '処理の中止を待っています…';
         }
