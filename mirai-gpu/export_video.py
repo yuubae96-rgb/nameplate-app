@@ -1,4 +1,5 @@
 """Align AI references, transfer color across the shot, and export with source audio."""
+import os
 import argparse
 import json
 from pathlib import Path
@@ -72,7 +73,8 @@ def warp_chroma(frame, reference):
     return cv2.remap(chroma, x, y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 
-def write_frames(process, video, shot, references, dimensions):
+def write_frames(process, video, shot, references, dimensions, masks=None):
+    anchors = {}
     cap = cv2.VideoCapture(str(video))
     indices = list(references)
     count = 0
@@ -96,6 +98,12 @@ def write_frames(process, video, shot, references, dimensions):
                                          warp_chroma(frame, references[right]), weight, 0)
             lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
             lab[:, :, 1:] = cv2.resize(chroma, (frame.shape[1], frame.shape[0]))
+            if masks is not None:
+                from tracked_export import stabilize
+                frame_index, objects = next(masks)
+                if frame_index != index - shot["start"]:
+                    raise ValueError("Tracking and render indices differ")
+                stabilize(lab[:, :, 1:], objects, anchors, index in references)
             process.stdin.write(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR).tobytes())
             count += 1
         if cap.read()[0]:
@@ -132,6 +140,11 @@ def export(source, output, endpoint, reference_cache=None):
             "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-movflags", "+faststart", str(candidate),
         ]
+        models = None
+        if os.getenv("MIRAI_TRACKING") == "sam2":
+            from gpu_tracking import load_models
+            from tracked_export import shot_masks
+            models = load_models()
         with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
             try:
                 written = 0
@@ -139,6 +152,7 @@ def export(source, output, endpoint, reference_cache=None):
                     references = load_references(prepared, shot, color_shot, colored, endpoint)
                     written += write_frames(
                         encoder, prepared / shot["restored"], shot, references, (width, height),
+                        shot_masks(prepared, shot, models) if models else None,
                     )
                 encoder.stdin.close()
                 if encoder.wait():

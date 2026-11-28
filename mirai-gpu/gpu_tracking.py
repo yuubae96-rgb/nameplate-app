@@ -50,7 +50,7 @@ def detect(processor, model, image, labels, threshold=0.35):
     return suppress_duplicate_boxes(boxes)
 
 
-def run(manifest_path, labels):
+def load_models():
     import numpy as np
     from PIL import Image
     from sam2.build_sam import build_sam2_video_predictor
@@ -59,12 +59,21 @@ def run(manifest_path, labels):
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     processor = AutoProcessor.from_pretrained(DINO_MODEL, local_files_only=True)
     dino = AutoModelForZeroShotObjectDetection.from_pretrained(
         DINO_MODEL, local_files_only=True,
     ).to("cuda").eval()
     predictor = build_sam2_video_predictor(SAM_CONFIG, SAM_CHECKPOINT, device="cuda")
+    return processor, dino, predictor
+
+
+def run(manifest_path, labels):
+    import numpy as np
+    from PIL import Image
+    import torch
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    processor, dino, predictor = load_models()
     report = []
     with torch.inference_mode():
         for shot in manifest["shots"]:
