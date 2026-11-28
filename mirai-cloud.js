@@ -7,9 +7,15 @@
   const result = document.getElementById('miraiCloudDownload');
   const fileInput = document.getElementById('file');
   const keyInput = document.getElementById('miraiCloudKey');
-  let id;
+  const savedJob = new URLSearchParams(location.search).get('miraiJob');
+  let id = /^[a-f0-9]{32}$/.test(savedJob ?? '') ? savedJob : null;
+  const resume = id !== null;
   let key;
   panel.hidden = false;
+  if (resume) {
+    start.textContent = '処理済みの動画を確認する';
+    status.textContent = 'アクセスキーを入力すると、保存済み動画の状態を確認できます。';
+  }
 
   async function request(path, options = {}) {
     const reply = await fetch(endpoint + path, {
@@ -23,36 +29,42 @@
   start.onclick = async () => {
     const file = fileInput.files[0];
     key = keyInput.value.trim();
-    if (!file || !key) {
-      status.textContent = '動画とサーバーのアクセスキーを入力してください。';
+    if (!key || (!resume && !file)) {
+      status.textContent = resume ? 'アクセスキーを入力してください。' : '動画とサーバーのアクセスキーを入力してください。';
       return;
     }
     start.disabled = true;
     result.hidden = true;
     try {
-      status.textContent = 'アップロード先を準備しています…';
-      const response = await request('/jobs', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({size: file.size}),
-      });
-      const {jobId, uploadUrl} = await response.json();
-      if (!/^[a-f0-9]{32}$/.test(jobId)) throw new Error('処理番号が正しくありません。');
-      if (new URL(uploadUrl).origin !== 'https://storage.googleapis.com') {
-        throw new Error('アップロード先が正しくありません。');
+      if (!resume) {
+        status.textContent = 'アップロード先を準備しています…';
+        const response = await request('/jobs', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({size: file.size}),
+        });
+        const {jobId, uploadUrl} = await response.json();
+        if (!/^[a-f0-9]{32}$/.test(jobId)) throw new Error('処理番号が正しくありません。');
+        if (new URL(uploadUrl).origin !== 'https://storage.googleapis.com') {
+          throw new Error('アップロード先が正しくありません。');
+        }
+        status.textContent = '動画をアップロードしています…';
+        const upload = await fetch(uploadUrl, {
+          method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: file,
+        });
+        if (!upload.ok) throw new Error('動画をアップロードできませんでした。');
+        id = jobId;
+        await request('/jobs/' + id + '/start', {method: 'POST'});
+        const address = new URL(location.href);
+        address.searchParams.set('miraiJob', id);
+        history.replaceState(null, '', address);
       }
-      status.textContent = '動画をアップロードしています…';
-      const upload = await fetch(uploadUrl, {
-        method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: file,
-      });
-      if (!upload.ok) throw new Error('動画をアップロードできませんでした。');
-      id = jobId;
-      await request('/jobs/' + id + '/start', {method: 'POST'});
-      status.textContent = 'カラー化しています…';
+      status.textContent = 'カラー化の状態を確認しています…';
       for (;;) {
-        await new Promise(resolve => setTimeout(resolve, 4000));
         const {state} = await (await request('/jobs/' + id)).json();
         if (state === 'failed') throw new Error('カラー化処理が失敗しました。');
         if (state === 'completed') break;
+        if (state === 'uploaded') throw new Error('動画は保存されていますが、処理は未開始です。');
+        await new Promise(resolve => setTimeout(resolve, 4000));
       }
       result.hidden = false;
       status.textContent = 'カラー動画ができました。';
