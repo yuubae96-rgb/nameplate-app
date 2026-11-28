@@ -35,6 +35,8 @@
     return row;
   });
 
+  let lastProgress = null;
+  let observedRunningAt = 0;
   function showProgress(progress, completed = false) {
     progressPanel.hidden = false;
     const index = stages.findIndex(stage => stage.id === progress?.stage);
@@ -45,12 +47,12 @@
     const percent = completed ? 100 : stage ? Math.floor(stage.from + fraction * (stage.to - stage.from)) : null;
     if (percent === null) progressBar.removeAttribute('value');
     else progressBar.value = percent;
-    progressLabel.textContent = percent === null ? '全体の進捗率は不明です' :
+    progressLabel.textContent = percent === null ? '進捗率：クラウドからの工程報告待ち' :
       completed ? '全体の進捗 100％' : '全体の進捗 約 ' + percent + '％';
     stageRows.forEach((row, i) => {
       const current = !completed && i === index;
       row.textContent = stages[i].label + (completed || i < index ? '（完了）' :
-        current ? '（処理中）' : index < 0 ? '（状況不明）' : '（未開始）');
+        current ? '（処理中）' : index < 0 ? '（工程報告待ち）' : '（未開始）');
       if (current) row.setAttribute('aria-current', 'step');
       else row.removeAttribute('aria-current');
     });
@@ -488,7 +490,8 @@
         showControls();
         lastCheck.textContent = 'クラウドへの最終照会 ' + new Date().toLocaleTimeString('ja-JP');
         if (!jobStartedAt) restoreEstimate();
-        updateEta(jobInfo);
+        if (state !== 'running' || jobInfo.progress?.stage) updateEta(jobInfo);
+        else { eta.hidden = false; eta.textContent = '予想終了時刻：工程報告が届いてから表示します。'; }
         if (state === 'failed') {
           newJob.hidden = false;
           const failedStage = stages.find(stage => stage.id === jobInfo.failure?.stage);
@@ -512,8 +515,18 @@
           saveEstimate();
         } else if (state === 'running') {
           backgroundNotice.hidden = false;
-          status.textContent = 'クラウドへの処理依頼は受付済みです。工程データが届いていないため、進行中か停止中かは確認できません。';
-          showProgress(jobInfo.progress);
+          if (!observedRunningAt) observedRunningAt = Date.now();
+          if (jobInfo.progress?.stage) lastProgress = jobInfo.progress;
+          const p = jobInfo.progress?.stage ? jobInfo.progress : lastProgress;
+          showProgress(p);
+          const age = Number.isFinite(p?.updatedAt) ? Math.max(0, Math.floor(Date.now()/1000 - p.updatedAt)) : null;
+          if (!jobInfo.progress?.stage) {
+            const elapsed = Math.floor((Date.now() - observedRunningAt)/1000);
+            status.textContent = 'クラウド接続：正常。処理依頼：受付済み。GPUの工程報告：未受信。確認開始から ' + elapsed + ' 秒。' + (elapsed >= 120 ? ' 報告が2分以上ありません。GPUの起動待ち・停止・報告機能の不具合を区別できません。再実行せず確認してください。' : ' GPUの起動・工程報告を待っています。');
+            if (p) status.textContent += ' 下記は最後に取得した進捗です。';
+          } else if (age !== null) {
+            status.textContent += ' ｜ 工程報告 ' + age + ' 秒前' + (age >= 120 ? '（更新遅延：GPU停止とは断定できません）' : '');
+          }
           if (Number.isFinite(jobInfo.progress?.updatedAt)) {
             lastCheck.textContent += ' ｜ 工程データ更新 ' +
               new Date(jobInfo.progress.updatedAt * 1000).toLocaleTimeString('ja-JP');
@@ -534,8 +547,7 @@
       if (eta) eta.hidden = true;
       backgroundNotice.hidden = true;
       if (error instanceof TypeError || error.message.startsWith('サーバーへの接続に失敗')) {
-        progressPanel.hidden = true;
-        status.textContent = 'クラウドとの通信を確認できませんでした。' + error.message;
+        status.textContent = 'クラウドとの通信が途切れました。GPU停止とは限りません。同じ動画を再実行せず「処理状況を確認する」を押してください。' + error.message;
       } else {
         status.textContent = error.message;
       }
