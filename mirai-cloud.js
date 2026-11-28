@@ -307,7 +307,9 @@
     try {
       const {shots} = await (await galleryRequest).json();
       gallerySupported = true;
+      const firstReveal = gallery.hidden;
       gallery.hidden = false;
+      if (firstReveal) gallery.open = true;
       const selected = shotSelect.value;
       galleryShots = shots;
       shotSelect.replaceChildren(...shots.map(shot => {
@@ -325,7 +327,8 @@
       showShot();
     } catch (error) {
       if (!gallerySupported && error.message.includes('HTTP 404')) {
-        gallerySupported = false;
+        gallery.hidden = false;
+        galleryStatus.textContent = '基準画像の取得先がまだ利用できません。次回の確認で再試行します。';
         return;
       }
       galleryStatus.textContent = '基準画像を取得できませんでした。時間をおいて開き直してください。';
@@ -352,8 +355,11 @@
   let currentState;
 
   function showControls() {
-    stopJob.hidden = !controlsAvailable || currentState !== 'running';
-    purgeJob.hidden = !controlsAvailable || !['completed', 'failed', 'cancelled'].includes(currentState);
+    stopJob.hidden = currentState !== 'running' && currentState !== 'cancelling';
+    stopJob.disabled = !controlsAvailable || currentState === 'cancelling';
+    stopJob.textContent = currentState === 'cancelling' ? '中止処理中…' : controlsAvailable ? 'この動画の処理を中止する' : '中止機能に接続できません';
+    purgeJob.hidden = !['completed', 'failed', 'cancelled'].includes(currentState);
+    purgeJob.disabled = !controlsAvailable;
   }
 
   async function checkControls() {
@@ -392,7 +398,8 @@
     if (!window.confirm('この動画のカラー化を中止しますか？')) return;
     await request('/jobs/' + id + '/cancel', {method: 'POST'});
     controlsStatus.textContent = '中止をリクエストしました。実行中の工程が止まるまでお待ちください。';
-    stopJob.hidden = true;
+    currentState = 'cancelling';
+    showControls();
   });
 
   purgeJob.onclick = () => controlAction(purgeJob, async () => {
@@ -450,6 +457,8 @@
       return;
     }
     start.disabled = true;
+    lastProgress = null;
+    observedRunningAt = 0;
     result.hidden = true;
     newJob.hidden = true;
     try {
