@@ -71,6 +71,22 @@ class PipelineTests(unittest.TestCase):
     def test_degenerate_boxes(self):
         self.assertEqual(box_iou([0,0,0,0],[0,0,0,0]),0)
 
+    def test_white_motifs_are_preserved_but_lost_expected_color_fails(self):
+        frame,mask,reference=fixture()
+        gray,color=reference
+        neutral=mask.copy(); neutral[45:,:]=False
+        color[neutral]=128
+        audit={}
+        out,painted,labels=render(frame,[(reference,0,1.)],{1:mask},{0:{1:mask}},
+                                 {1:np.array([180.,165.])},target_frame=0,audit=audit)
+        lab=cv2.cvtColor(out,cv2.COLOR_BGR2LAB).astype(float)
+        self.assertLess(float(np.abs(lab[neutral,1:]-128).max()),3)
+        report=frame_quality(frame,out,painted,labels,{1:'kimono'},anchors={1:np.array([180.,165.])},expected_colored=audit['expected_colored'])
+        self.assertTrue(report['passed'],report)
+        lost=out.copy(); lost[audit['expected_colored']]=frame[audit['expected_colored']]
+        report=frame_quality(frame,lost,painted,labels,{1:'kimono'},expected_colored=audit['expected_colored'])
+        self.assertIn('missing_expected_color',report['reasons'])
+
     def test_failed_frame_is_repaired_and_logged(self):
         import export_video
         from tracked_export import read_masks

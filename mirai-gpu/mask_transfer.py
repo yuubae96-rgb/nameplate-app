@@ -56,7 +56,7 @@ def gather(frame, reference, target_labels, reference_labels, direct=False):
     return sampled, confidence
 
 
-def render(frame, references, masks, reference_masks, anchors, target_frame=None):
+def render(frame, references, masks, reference_masks, anchors, target_frame=None, audit=None):
     """references: iterable of (gray/chroma pair, reference frame id, weight)."""
     labels = partition(masks, frame.shape[:2])
     numerator = np.zeros((*frame.shape[:2], 2), np.float32)
@@ -79,6 +79,11 @@ def render(frame, references, masks, reference_masks, anchors, target_frame=None
     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
     chroma = np.full((*frame.shape[:2], 2), 128., np.float32)
     chroma[painted] = numerator[painted] / denominator[painted, None]
+    # Neutral motifs, white clouds and black details are legitimate parts of a
+    # colored object. Preserve them and measure expected color spatially.
+    colored_support = np.linalg.norm(chroma-128, axis=2) >= 5
+    if audit is not None:
+        audit["expected_colored"] = painted & (np.linalg.norm(chroma-128, axis=2) >= 10)
     for oid in np.unique(labels):
         if oid == 0:
             continue
@@ -91,14 +96,14 @@ def render(frame, references, masks, reference_masks, anchors, target_frame=None
             anchors[oid] = median.copy()
         delta = anchors[oid] - median
         if np.linalg.norm(delta) > 6:
-            chroma[region] += delta
+            chroma[region & colored_support] += delta
     lab[:, :, 1:] = np.clip(chroma, 0, 255).astype(np.uint8)
     result = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
     result[~painted] = frame[~painted]
     return result, painted, labels
 
 
-def frame_quality(source, output, painted, labels, names, previous=None, anchors=None):
+def frame_quality(source, output, painted, labels, names, previous=None, anchors=None, expected_colored=None):
     lab = cv2.cvtColor(output, cv2.COLOR_BGR2LAB).astype(np.float32)
     source_lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB).astype(np.float32)
     reasons, objects = [], {}
@@ -111,6 +116,13 @@ def frame_quality(source, output, painted, labels, names, previous=None, anchors
     luminance = float(np.abs(lab[:, :, 0] - source_lab[:, :, 0]).mean())
     if luminance > 3:
         reasons.append("luminance_drift")
+    if expected_colored is not None:
+        expected_colored = np.asarray(expected_colored, dtype=bool)
+        if expected_colored.shape != painted.shape:
+            raise ValueError("Expected-color evidence has wrong dimensions")
+        expected_colored = expected_colored & (source_lab[:,:,0] >= 15) & (source_lab[:,:,0] <= 240)
+        if expected_colored.any() and float((np.linalg.norm(lab[expected_colored,1:]-128,axis=1)<5).mean()) > .05:
+            reasons.append("missing_expected_color")
     for oid in np.unique(labels):
         if not oid:
             continue
@@ -122,8 +134,10 @@ def frame_quality(source, output, painted, labels, names, previous=None, anchors
         if not valid.any():
             continue
         median = np.median(lab[valid, 1:], axis=0)
-        if anchors and int(oid) in anchors and np.linalg.norm(np.asarray(anchors[int(oid)])-128) >= 10:
-            interior = cv2.erode(valid.astype(np.uint8), np.ones((3,3),np.uint8)).astype(bool)
+        trusted_colored = expected_colored is not None or (anchors and int(oid) in anchors and np.linalg.norm(np.asarray(anchors[int(oid)])-128) >= 10)
+        if trusted_colored:
+            expected = valid & expected_colored if expected_colored is not None else valid
+            interior = cv2.erode(expected.astype(np.uint8), np.ones((3,3),np.uint8)).astype(bool)
             if interior.any() and float((np.linalg.norm(lab[interior,1:]-128,axis=1) < 5).mean()) > .05:
                 reasons.append(f"object_{oid}_missing_color")
         name = names.get(int(oid), "unknown").lower()
