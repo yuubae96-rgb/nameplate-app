@@ -10,7 +10,71 @@
   const keyInput = document.getElementById('miraiCloudKey');
   const savedJob = new URLSearchParams(location.search).get('miraiJob');
   let id = /^[a-f0-9]{32}$/.test(savedJob ?? '') ? savedJob : null;
-  const resume = id !== null;
+  let resume = id !== null;
+  const newJob = document.getElementById('miraiNewJob');
+  newJob.onclick = () => {
+    const address = new URL(location.href);
+    address.searchParams.delete('miraiJob');
+    location.href = address.href;
+  };
+  const progressPanel = document.getElementById('miraiCloudProgress');
+  const progressBar = document.getElementById('miraiProgressBar');
+  const progressLabel = document.getElementById('miraiProgressLabel');
+  const stageList = document.getElementById('miraiStageList');
+  const backgroundNotice = document.getElementById('miraiBackground');
+  const stages = [
+    {id: 'preparing', label: '白黒映像の補正・場面分割', from: 0, to: 10},
+    {id: 'references', label: '基準コマの彩色', from: 10, to: 70},
+    {id: 'rendering', label: '物体追跡・彩色・動画の書き出し', from: 70, to: 95},
+    {id: 'checking', label: '出力検査・クラウド保存', from: 95, to: 99},
+  ];
+  const stageRows = stages.map(stage => {
+    const row = document.createElement('li');
+    stageList.append(row);
+    return row;
+  });
+
+  function showProgress(progress, completed = false) {
+    progressPanel.hidden = false;
+    const index = stages.findIndex(stage => stage.id === progress?.stage);
+    const stage = stages[index];
+    const measured = Number.isFinite(progress?.done) &&
+      Number.isFinite(progress?.total) && progress.total > 0;
+    const fraction = measured ? Math.max(0, Math.min(1, progress.done / progress.total)) : 0;
+    const percent = completed ? 100 : stage ? Math.floor(stage.from + fraction * (stage.to - stage.from)) : null;
+    if (percent === null) progressBar.removeAttribute('value');
+    else progressBar.value = percent;
+    progressLabel.textContent = percent === null ? '全体の進捗を取得中' :
+      completed ? '全体の進捗 100％' : '全体の進捗 約 ' + percent + '％';
+    stageRows.forEach((row, i) => {
+      const current = !completed && i === index;
+      row.textContent = stages[i].label + (completed || i < index ? '（完了）' :
+        current ? '（処理中）' : '（待機中）');
+      if (current) row.setAttribute('aria-current', 'step');
+      else row.removeAttribute('aria-current');
+    });
+    if (stage && !completed) {
+      status.textContent = '工程 ' + (index + 1) + ' / ' + stages.length + '　' + stage.label +
+        (measured && progress.total > 1 ? '　' + progress.done + ' / ' + progress.total : '');
+    }
+  }
+
+  function waitForNextCheck() {
+    return new Promise(resolve => {
+      const refresh = () => {
+        clearTimeout(timer);
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('online', refresh);
+        resolve();
+      };
+      const onVisibility = () => {
+        if (!document.hidden) refresh();
+      };
+      const timer = setTimeout(refresh, 4000);
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('online', refresh);
+    });
+  }
   let key;
   let videoDurationSeconds = 0;
   let jobStartedAt = 0;
@@ -24,6 +88,7 @@
       const finish = value => {
         if (finished) return;
         finished = true;
+        clearTimeout(metadataTimeout);
         URL.revokeObjectURL(objectUrl);
         video.removeAttribute('src');
         video.load();
@@ -32,6 +97,7 @@
       video.preload = 'metadata';
       video.onloadedmetadata = () => finish(video.duration);
       video.onerror = () => finish(0);
+      const metadataTimeout = setTimeout(() => finish(0), 5000);
       video.src = objectUrl;
     });
   }
@@ -39,14 +105,14 @@
   function saveEstimate() {
     if (!id || !jobStartedAt) return;
     try {
-      sessionStorage.setItem(estimateStorageKey(id), JSON.stringify({startedAt: jobStartedAt, durationSeconds: videoDurationSeconds}));
+      localStorage.setItem(estimateStorageKey(id), JSON.stringify({startedAt: jobStartedAt, durationSeconds: videoDurationSeconds}));
     } catch {}
   }
 
   function restoreEstimate() {
     if (!id) return;
     try {
-      const saved = JSON.parse(sessionStorage.getItem(estimateStorageKey(id)) || 'null');
+      const saved = JSON.parse(localStorage.getItem(estimateStorageKey(id)) || sessionStorage.getItem(estimateStorageKey(id)) || 'null');
       if (saved && Number.isFinite(saved.startedAt)) jobStartedAt = saved.startedAt;
       if (saved && Number.isFinite(saved.durationSeconds)) videoDurationSeconds = saved.durationSeconds;
     } catch {}
@@ -68,7 +134,9 @@
       source = '動画尺からの仮目安';
     }
     eta.hidden = false;
-    eta.textContent = finishAt
+    eta.textContent = finishAt && finishAt <= Date.now()
+      ? '予想終了時刻の目安を過ぎました。クラウドの処理状況を表示しています。'
+      : finishAt
       ? '予想終了時刻（概算）: ' + new Date(finishAt).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'}) + '　' + source
       : '予想終了時刻: 動画尺・クラウド側の予測時間が取得できず算出できません。';
   }
@@ -89,7 +157,6 @@
 
   start.onclick = async () => {
     const file = fileInput.files[0];
-    if (!resume && file) videoDurationSeconds = await readVideoDuration(file);
     key = keyInput.value.trim();
     if (!key || (!resume && !file)) {
       status.textContent = resume ? 'アクセスキーを入力してください。' : '動画とサーバーのアクセスキーを入力してください。';
@@ -97,8 +164,10 @@
     }
     start.disabled = true;
     result.hidden = true;
+    newJob.hidden = true;
     try {
       if (!resume) {
+        videoDurationSeconds = await readVideoDuration(file);
         status.textContent = 'アップロード先を準備しています…';
         const response = await request('/jobs', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -115,12 +184,15 @@
         });
         if (!upload.ok) throw new Error('動画をアップロードできませんでした。');
         id = jobId;
-        await request('/jobs/' + id + '/start', {method: 'POST'});
-        jobStartedAt = Date.now();
-        saveEstimate();
+        resume = true;
         const address = new URL(location.href);
         address.searchParams.set('miraiJob', id);
         history.replaceState(null, '', address);
+        start.textContent = 'クラウド処理の状態を確認する';
+        await request('/jobs/' + id + '/start', {method: 'POST'});
+        jobStartedAt = Date.now();
+        saveEstimate();
+        backgroundNotice.hidden = false;
       }
       status.textContent = 'カラー化の状態を確認しています…';
       for (;;) {
@@ -128,16 +200,37 @@
         const state = jobInfo.state;
         if (!jobStartedAt) restoreEstimate();
         updateEta(jobInfo);
-        if (state === 'failed') throw new Error('カラー化処理が失敗しました。');
+        if (state === 'failed') {
+          newJob.hidden = false;
+          throw new Error('カラー化処理が失敗しました。');
+        }
         if (state === 'completed') break;
-        if (state === 'uploaded') throw new Error('動画は保存されていますが、処理は未開始です。');
-        await new Promise(resolve => setTimeout(resolve, 4000));
+        if (state === 'cancelled' || state === 'deleted') {
+          newJob.hidden = false;
+          throw new Error(state === 'cancelled' ? '処理は中止されました。' : '完成動画は削除されました。');
+        }
+        if (state === 'uploaded') {
+          await request('/jobs/' + id + '/start', {method: 'POST'});
+          jobStartedAt = Date.now();
+          saveEstimate();
+        } else if (state === 'running') {
+          backgroundNotice.hidden = false;
+          status.textContent = 'クラウドで処理中です。工程情報を待っています…';
+          showProgress(jobInfo.progress);
+        } else if (state === 'cancelling') {
+          status.textContent = '処理の中止を待っています…';
+        }
+        await waitForNextCheck();
       }
+      showProgress(null, true);
+      backgroundNotice.hidden = true;
       result.hidden = false;
+      newJob.hidden = false;
       if (eta) eta.hidden = true;
       status.textContent = 'カラー動画ができました。';
     } catch (error) {
       if (eta) eta.hidden = true;
+      backgroundNotice.hidden = true;
       status.textContent = error.message;
     } finally {
       start.disabled = false;
