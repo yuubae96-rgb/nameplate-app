@@ -9,7 +9,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-from mask_transfer import render, frame_quality, partition
+from mask_transfer import render, frame_quality, partition, fill_contour_gaps
 from prepare_video import reference_indices
 from gpu_tracking import box_iou
 
@@ -70,6 +70,17 @@ class PipelineTests(unittest.TestCase):
 
     def test_degenerate_boxes(self):
         self.assertEqual(box_iou([0,0,0,0],[0,0,0,0]),0)
+
+    def test_contour_gap_fill_is_local_and_does_not_cross_objects(self):
+        color=np.full((20,20,2),128,np.float32); painted=np.zeros((20,20),bool)
+        labels=np.zeros((20,20),np.int32); labels[2:18,2:10]=1; labels[2:18,10:18]=2
+        painted[labels==1]=True; color[labels==1]=(170,150)
+        painted[7:9,6:8]=False; color[7:9,6:8]=128
+        count=fill_contour_gaps(color,painted,labels,np.full((20,20),120,np.uint8),radius=2)
+        self.assertEqual(count,4)
+        self.assertTrue(painted[7:9,6:8].all())
+        self.assertFalse(painted[labels==2].any())
+        self.assertTrue((color[labels==2]==128).all())
 
     def test_stabilization_does_not_cancel_pattern_chroma(self):
         frame,mask,reference=fixture()

@@ -172,6 +172,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                     indices = sorted(references)
                     cursor = max(0, indices.index(index)-1)
             check.update(frame=index, repair_attempts=attempts, initial_reasons=initial_reasons)
+            check["local_fill_pixels"] = int(audit.get("local_fill_pixels",0))
             report.write(json.dumps(check) + "\n")
             report.flush()
             if not check["passed"]:

@@ -56,6 +56,32 @@ def gather(frame, reference, target_labels, reference_labels, direct=False):
     return sampled, confidence
 
 
+def fill_contour_gaps(chroma, painted, labels, luminance, radius=2):
+    """Extend only nearby, similarly bright evidence inside the same contour."""
+    count = 0
+    for oid in np.unique(labels):
+        region = labels == oid
+        if not (region & ~painted).any():
+            continue
+        yy,xx=np.where(region)
+        y0,y1,x0,x1=int(yy.min()),int(yy.max())+1,int(xx.min()),int(xx.max())+1
+        region=region[y0:y1,x0:x1]
+        valid=painted[y0:y1,x0:x1] & region
+        if not valid.any():
+            continue
+        distance,nearest=cv2.distanceTransformWithLabels((~valid).astype(np.uint8),cv2.DIST_L2,5,labelType=cv2.DIST_LABEL_PIXEL)
+        palette=np.zeros((int(nearest.max())+1,2),np.float32)
+        brightness=np.zeros(len(palette),np.float32)
+        local=chroma[y0:y1,x0:x1]; light=luminance[y0:y1,x0:x1]
+        palette[nearest[valid]]=local[valid]
+        brightness[nearest[valid]]=light[valid]
+        fill=region & ~painted[y0:y1,x0:x1] & (distance<=radius) & (np.abs(light.astype(np.float32)-brightness[nearest])<=18)
+        local[fill]=palette[nearest[fill]]
+        painted[y0:y1,x0:x1][fill]=True
+        count+=int(fill.sum())
+    return count
+
+
 def render(frame, references, masks, reference_masks, anchors, target_frame=None, audit=None):
     """references: iterable of (gray/chroma pair, reference frame id, weight)."""
     labels = partition(masks, frame.shape[:2])
@@ -79,11 +105,13 @@ def render(frame, references, masks, reference_masks, anchors, target_frame=None
     lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
     chroma = np.full((*frame.shape[:2], 2), 128., np.float32)
     chroma[painted] = numerator[painted] / denominator[painted, None]
+    filled=fill_contour_gaps(chroma,painted,labels,lab[:,:,0],radius=max(2,round(min(frame.shape[:2])/240)))
     # Neutral motifs, white clouds and black details are legitimate parts of a
     # colored object. Preserve them and measure expected color spatially.
     colored_support = np.linalg.norm(chroma-128, axis=2) >= 5
     if audit is not None:
         audit["expected_colored"] = painted & (np.linalg.norm(chroma-128, axis=2) >= 10)
+        audit["local_fill_pixels"] = filled
     for oid in np.unique(labels):
         if oid == 0:
             continue
