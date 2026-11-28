@@ -20,6 +20,29 @@ print('Staging automatic checks passed. Manual and semantic review are still req
 PY
 gcloud run jobs describe mirai-web-export --project="$PROJECT" --region="$REGION" --format=export > "$release_dir/worker-before.yaml"
 gcloud run services describe mirai-web --project="$PROJECT" --region="$REGION" --format=export > "$release_dir/gateway-before.yaml"
-gcloud run jobs update mirai-web-export --project="$PROJECT" --region="$REGION" --image="$WORKER_IMAGE" --command=python --args=/app/mirai/cloud_worker.py
+gcloud run jobs describe mirai-web-export --project="$PROJECT" --region="$REGION" --format=json > "$release_dir/production.json"
+gcloud run jobs describe mirai-mask-v2-check --project="$PROJECT" --region="$REGION" --format=json > "$release_dir/staging.json"
+python3 - "$release_dir" "$WORKER_IMAGE" <<'PY'
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1]); production=json.loads((p/'production.json').read_text()); staging=json.loads((p/'staging.json').read_text())
+task=staging['spec']['template']['spec']['template']['spec']
+old=production['spec']['template']['spec']['template']['spec']
+if task['containers'][0].get('resources',{}).get('limits',{}).get('nvidia.com/gpu')!='1':
+    raise SystemExit('Staging has no verified GPU allocation')
+if task.get('nodeSelector',{}).get('run.googleapis.com/accelerator')!='nvidia-l4':
+    raise SystemExit('Unexpected staging accelerator')
+if 'serviceAccountName' in old: task['serviceAccountName']=old['serviceAccountName']
+container=task['containers'][0]
+if container['image']!=sys.argv[2]:
+    raise SystemExit('The requested image differs from the staging job image')
+container['image']=sys.argv[2]; container['command']=['python']
+container['args']=['-c','import torch; assert torch.cuda.is_available(), "GPU allocation is required before image generation"; import runpy; runpy.run_path("/app/mirai/cloud_worker.py", run_name="__main__")']
+# Keep production storage/AI settings and let the gateway supply each job id.
+container['env']=[e for e in old['containers'][0].get('env',[]) if e['name']!='MIRAI_JOB_ID']
+task['timeoutSeconds']='3600'
+document={'apiVersion':staging['apiVersion'],'kind':'Job','metadata':{'name':'mirai-web-export'},'spec':staging['spec']}
+(p/'promoted-job.json').write_text(json.dumps(document))
+PY
+gcloud run jobs replace "$release_dir/promoted-job.json" --project="$PROJECT" --region="$REGION"
 gcloud run services update-traffic mirai-web --project="$PROJECT" --region="$REGION" --to-revisions="$WEB_REVISION=100"
 printf 'Promotion completed; backups: %s\n' "$release_dir"
