@@ -34,6 +34,7 @@
       return;
     }
     start.disabled = true;
+    delete status.dataset.quality;
     result.hidden = true;
     try {
       if (!resume) {
@@ -100,3 +101,4 @@
     }
   };
 })();
+
