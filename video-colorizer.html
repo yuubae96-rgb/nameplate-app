@@ -30,10 +30,17 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 <input id="miraiCloudKey" type="password" autocomplete="off">
 <button id="miraiCloudStart" type="button" class="btn primary">未来カラーでカラー化を始める</button>
 <div id="miraiCloudStatus" class="status" role="status"></div>
+<div id="miraiCloudProgress" hidden>
+<label for="miraiProgressBar" id="miraiProgressLabel">全体の進捗を取得中</label>
+<progress id="miraiProgressBar" max="100" style="width:100%"></progress>
+<ol id="miraiStageList" class="status"></ol>
+</div>
 <div id="miraiCloudEta" class="status" role="timer" aria-live="polite" hidden></div>
+<button id="miraiNewJob" type="button" class="btn" hidden>別の動画を選ぶ</button>
+<p id="miraiBackground" class="notice" hidden>クラウドが処理を受け付けました。YouTubeなどに切り替えても処理は続きます。このページに戻ると最新の状況を確認できます。</p>
 <p class="footerNote">予想終了時刻は動画尺からの仮目安です（動画尺の10倍、最低10分として計算）。ショット数や処理の混雑によって前後します。</p>
 <button id="miraiCloudDownload" type="button" class="btn green" hidden>カラー動画をダウンロード</button>
 </section>
 </main></div>
-<script src="./mirai-cloud.js?v=20261129-eta1" defer></script>
+<script src="./mirai-cloud.js?v=20261129-progress2" defer></script>
 </body></html>
