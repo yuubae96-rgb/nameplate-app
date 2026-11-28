@@ -38,6 +38,8 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 </section>
 <section id="miraiCloud" class="card" hidden>
 <h2>未来カラー クラウド処理</h2>
+<p>ショットごとに異なるフレームから36枚以上の基準画像を作ります。36フレーム未満のショットでは、全フレームを基準画像に使います。物体を追跡し、輪郭内に色を適用して、各フレームを自動検査します。</p>
+<p class="notice">動画は256 MiBまでです。可変フレームレートの動画は、音声とのタイミングを保ちながら固定フレームレートに変換します。画像生成が混雑しているときは待機して再試行します。</p>
 <label for="miraiCloudKey">クラウド処理のアクセスキー</label>
 <input id="miraiCloudKey" type="password" autocomplete="off">
 <button id="miraiCloudStart" type="button" class="btn primary">白黒動画をアップロード</button>
