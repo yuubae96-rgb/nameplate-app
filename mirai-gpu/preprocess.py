@@ -1,6 +1,7 @@
 """Conservative grayscale preprocessing and shot reference selection."""
 import cv2
 import numpy as np
+from prepare_video import reference_indices
 
 def restore(frame):
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -10,12 +11,6 @@ def restore(frame):
         adjusted = np.clip((denoised.astype(np.float32)-lo)*235/(hi-lo)+10,0,255)
         denoised = cv2.addWeighted(denoised, .65, adjusted.astype(np.uint8), .35, 0)
     return cv2.cvtColor(denoised, cv2.COLOR_GRAY2BGR)
-
-def reference_indices(start, end, minimum=36):
-    """Half-open shot interval; never duplicate frames in short shots."""
-    if end <= start:
-        raise ValueError("Empty shot")
-    return np.linspace(start, end-1, min(minimum,end-start)).round().astype(int).tolist()
 
 def detect_shots(path):
     from scenedetect import detect, ContentDetector

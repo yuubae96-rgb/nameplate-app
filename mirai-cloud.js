@@ -1,4 +1,4 @@
-(() => {
++(() => {
   const endpoint = document.querySelector('meta[name="mirai-cloud-endpoint"]')?.content;
   if (!endpoint || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.run\.app$/.test(endpoint)) return;
   const panel = document.getElementById('miraiCloud');
@@ -13,8 +13,8 @@
   let key;
   panel.hidden = false;
   if (resume) {
-    start.textContent = '処理済みの動画を確認する';
-    status.textContent = 'アクセスキーを入力すると、保存済み動画の状態を確認できます。';
+    start.textContent = '�����ς݂̓�����m�F����';
+    status.textContent = '�A�N�Z�X�L�[����͂���ƁA�ۑ��ςݓ���̏�Ԃ��m�F�ł��܂��B';
   }
 
   async function request(path, options = {}) {
@@ -22,7 +22,7 @@
       ...options, headers: {...options.headers, Authorization: 'Bearer ' + key},
       cache: 'no-store',
     });
-    if (!reply.ok) throw new Error('サーバーへの接続に失敗しました（HTTP ' + reply.status + '）');
+    if (!reply.ok) throw new Error('�T�[�o�[�ւ̐ڑ��Ɏ��s���܂����iHTTP ' + reply.status + '�j');
     return reply;
   }
 
@@ -30,44 +30,52 @@
     const file = fileInput.files[0];
     key = keyInput.value.trim();
     if (!key || (!resume && !file)) {
-      status.textContent = resume ? 'アクセスキーを入力してください。' : '動画とサーバーのアクセスキーを入力してください。';
+      status.textContent = resume ? '�A�N�Z�X�L�[����͂��Ă��������B' : '����ƃT�[�o�[�̃A�N�Z�X�L�[����͂��Ă��������B';
       return;
     }
     start.disabled = true;
     result.hidden = true;
     try {
       if (!resume) {
-        status.textContent = 'アップロード先を準備しています…';
+        status.textContent = '�A�b�v���[�h����������Ă��܂��c';
         const response = await request('/jobs', {
           method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({size: file.size}),
         });
         const {jobId, uploadUrl} = await response.json();
-        if (!/^[a-f0-9]{32}$/.test(jobId)) throw new Error('処理番号が正しくありません。');
+        if (!/^[a-f0-9]{32}$/.test(jobId)) throw new Error('�����ԍ�������������܂���B');
         if (new URL(uploadUrl).origin !== 'https://storage.googleapis.com') {
-          throw new Error('アップロード先が正しくありません。');
+          throw new Error('�A�b�v���[�h�悪����������܂���B');
         }
-        status.textContent = '動画をアップロードしています…';
+        status.textContent = '������A�b�v���[�h���Ă��܂��c';
         const upload = await fetch(uploadUrl, {
           method: 'PUT', headers: {'Content-Type': 'application/octet-stream'}, body: file,
         });
-        if (!upload.ok) throw new Error('動画をアップロードできませんでした。');
+        if (!upload.ok) throw new Error('������A�b�v���[�h�ł��܂���ł����B');
         id = jobId;
         await request('/jobs/' + id + '/start', {method: 'POST'});
         const address = new URL(location.href);
         address.searchParams.set('miraiJob', id);
         history.replaceState(null, '', address);
       }
-      status.textContent = 'カラー化の状態を確認しています…';
+      status.textContent = '�J���[���̏�Ԃ��m�F���Ă��܂��c';
       for (;;) {
-        const {state} = await (await request('/jobs/' + id)).json();
-        if (state === 'failed') throw new Error('カラー化処理が失敗しました。');
-        if (state === 'completed') break;
-        if (state === 'uploaded') throw new Error('動画は保存されていますが、処理は未開始です。');
+        const {state, qualityReportAvailable} = await (await request('/jobs/' + id)).json();
+        if (state === 'failed') throw new Error('�J���[�����������s���܂����B');
+        if (state === 'completed') {
+          if (qualityReportAvailable) {
+            const report = await (await request('/jobs/' + id + '/quality')).json();
+            status.dataset.quality = report.automatic_checks_passed ? 'passed' : 'unverified';
+          }
+          break;
+        }
+        if (state === 'uploaded') throw new Error('����͕ۑ�����Ă��܂����A�����͖��J�n�ł��B');
         await new Promise(resolve => setTimeout(resolve, 4000));
       }
       result.hidden = false;
-      status.textContent = 'カラー動画ができました。';
+      status.textContent = status.dataset.quality === 'passed'
+        ? '����������ʉ߂��܂����B�����ۑ����ĐF�Ɨ֊s���m�F���Ă��������B'
+        : '�J���[�����ۑ��ł��܂��B�����������ʂ͖��m�F�̂��߁A�F�Ɨ֊s���m�F���Ă��������B';
     } catch (error) {
       status.textContent = error.message;
     } finally {

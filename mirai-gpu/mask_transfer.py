@@ -1,0 +1,132 @@
+"""Transfer spatial chroma only between matching, shot-local object masks.
+
+Optical flow supplies coordinates, never permission to paint across an object
+boundary. Unknown/ambiguous pixels are reported, not silently certified.
+"""
+import cv2
+import numpy as np
+
+
+def partition(masks, shape):
+    """Give smaller regions priority (face inside person); background is id 0."""
+    labels = np.zeros(shape, np.int32)
+    for oid, mask in sorted(masks.items(), key=lambda pair: int(pair[1].sum()), reverse=True):
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != shape or int(oid) <= 0:
+            raise ValueError("Invalid shot-local object mask")
+        labels[mask] = int(oid)
+    return labels
+
+
+def gather(frame, reference, target_labels, reference_labels):
+    gray, chroma = reference
+    h, w = gray.shape
+    target = cv2.cvtColor(cv2.resize(frame, (w, h)), cv2.COLOR_BGR2GRAY)
+    source_ids = cv2.resize(reference_labels.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
+    target_ids = cv2.resize(target_labels.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
+    forward = cv2.calcOpticalFlowFarneback(target, gray, None, .5, 4, 21, 3, 5, 1.2, 0)
+    reverse = cv2.calcOpticalFlowFarneback(gray, target, None, .5, 4, 21, 3, 5, 1.2, 0)
+    yy, xx = np.mgrid[:h, :w].astype(np.float32)
+    mx, my = xx + forward[:, :, 0], yy + forward[:, :, 1]
+    def remap(a, interpolation=cv2.INTER_LINEAR):
+        return cv2.remap(a, mx, my, interpolation, borderMode=cv2.BORDER_CONSTANT)
+    back = remap(reverse)
+    residual = np.linalg.norm(forward + back, axis=2)
+    difference = np.abs(target.astype(np.float32) - remap(gray).astype(np.float32))
+    valid = ((mx >= 0) & (mx <= w-1) & (my >= 0) & (my <= h-1)
+             & (residual <= 1.5) & (difference <= 24)
+             & (remap(source_ids, cv2.INTER_NEAREST) == target_ids))
+    # Mask-normalized interpolation prevents the bilinear sampler mixing colors
+    # from the neighboring object even when its nearest label matches.
+    sampled = np.zeros((h, w, 2), np.float32)
+    for oid in np.unique(target_ids):
+        source_mask = (source_ids == oid).astype(np.float32)
+        support = remap(source_mask)
+        values = remap(chroma.astype(np.float32) * source_mask[..., None])
+        region = (target_ids == oid) & (support >= .99)
+        sampled[region] = values[region] / support[region, None]
+        valid[target_ids == oid] &= region[target_ids == oid]
+    confidence = valid.astype(np.float32) / (1 + residual + difference/24)
+    return sampled, confidence
+
+
+def render(frame, references, masks, reference_masks, anchors):
+    """references: iterable of (gray/chroma pair, reference frame id, weight)."""
+    labels = partition(masks, frame.shape[:2])
+    numerator = np.zeros((*frame.shape[:2], 2), np.float32)
+    denominator = np.zeros(frame.shape[:2], np.float32)
+    for reference, frame_id, weight in references:
+        source_labels = partition(reference_masks[frame_id], frame.shape[:2])
+        color, confidence = gather(frame, reference, labels, source_labels)
+        # Upscale within each object's low-resolution support, then clip to its
+        # full-resolution mask. This avoids color interpolation across contours.
+        low_ids = cv2.resize(labels.astype(np.float32), (color.shape[1], color.shape[0]), interpolation=cv2.INTER_NEAREST)
+        for oid in np.unique(labels):
+            region = labels == oid
+            support = confidence * (low_ids == oid)
+            norm = cv2.resize(support, (frame.shape[1], frame.shape[0]))
+            values = cv2.resize(color * support[..., None], (frame.shape[1], frame.shape[0]))
+            good = region & (norm > 1e-4)
+            numerator[good] += values[good] * weight
+            denominator[good] += norm[good] * weight
+    painted = denominator > 1e-4
+    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
+    chroma = np.full((*frame.shape[:2], 2), 128., np.float32)
+    chroma[painted] = numerator[painted] / denominator[painted, None]
+    for oid in np.unique(labels):
+        if oid == 0:
+            continue
+        region = (labels == oid) & painted
+        interior = cv2.erode(region.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
+        if not interior.any():
+            continue
+        median = np.median(chroma[interior], axis=0)
+        if oid not in anchors:
+            anchors[oid] = median.copy()
+        delta = anchors[oid] - median
+        if np.linalg.norm(delta) > 6:
+            chroma[region] += delta
+    lab[:, :, 1:] = np.clip(chroma, 0, 255).astype(np.uint8)
+    result = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+    result[~painted] = frame[~painted]
+    return result, painted, labels
+
+
+def frame_quality(source, output, painted, labels, names, previous=None, anchors=None):
+    lab = cv2.cvtColor(output, cv2.COLOR_BGR2LAB).astype(np.float32)
+    source_lab = cv2.cvtColor(source, cv2.COLOR_BGR2LAB).astype(np.float32)
+    reasons, objects = [], {}
+    missing = float((~painted).mean())
+    if missing > .02:
+        reasons.append("unmapped_pixels")
+    outside = int(np.any(output[~painted] != source[~painted], axis=1).sum())
+    if outside:
+        reasons.append("outside_mask_changes")
+    luminance = float(np.abs(lab[:, :, 0] - source_lab[:, :, 0]).mean())
+    if luminance > 3:
+        reasons.append("luminance_drift")
+    for oid in np.unique(labels):
+        if not oid:
+            continue
+        region = labels == oid
+        coverage = float(painted[region].mean())
+        if coverage < .98:
+            reasons.append(f"object_{oid}_coverage")
+        valid = region & painted
+        if not valid.any():
+            continue
+        median = np.median(lab[valid, 1:], axis=0)
+        if anchors and int(oid) in anchors and np.linalg.norm(np.asarray(anchors[int(oid)])-128) >= 10:
+            interior = cv2.erode(valid.astype(np.uint8), np.ones((3,3),np.uint8)).astype(bool)
+            if interior.any() and float((np.linalg.norm(lab[interior,1:]-128,axis=1) < 5).mean()) > .05:
+                reasons.append(f"object_{oid}_missing_color")
+        name = names.get(int(oid), "unknown").lower()
+        blue = int((valid & (lab[:, :, 2] < 123)).sum()) if any(x in name for x in ("face", "hand", "skin")) else 0
+        if blue:
+            reasons.append(f"object_{oid}_blue_skin")
+        if previous and int(oid) in previous and np.linalg.norm(median - previous[int(oid)]) > 12:
+            reasons.append(f"object_{oid}_color_jump")
+        objects[int(oid)] = median.tolist()
+    return {"passed": not reasons, "reasons": reasons, "unmapped_fraction": missing,
+            "outside_mask_changes": outside, "mean_luminance_error": luminance,
+            "objects": objects}
