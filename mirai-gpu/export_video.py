@@ -129,6 +129,9 @@ class StaticBackground:
 
 
 def write_frames(process, video, shot, references, dimensions, masks=None):
+    from temporal_chroma import TemporalChroma
+
+    temporal = TemporalChroma() if masks is not None else None
     anchors = {}
     background = StaticBackground() if masks is not None else None
     cap = cv2.VideoCapture(str(video))
@@ -164,6 +167,7 @@ def write_frames(process, video, shot, references, dimensions, masks=None):
                     raise ValueError("Tracking and render indices differ")
                 background.apply(lab, objects)
                 stabilize(lab[:, :, 1:], objects, anchors, index in references)
+                temporal.apply(frame, lab[:, :, 1:])
             process.stdin.write(cv2.cvtColor(lab, cv2.COLOR_LAB2BGR).tobytes())
             count += 1
         if cap.read()[0]:
