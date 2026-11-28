@@ -78,7 +78,7 @@
       const onVisibility = () => {
         if (!document.hidden) refresh();
       };
-      const timer = setTimeout(refresh, 4000);
+      const timer = setTimeout(refresh, document.hidden ? 30000 : 4000);
       document.addEventListener('visibilitychange', onVisibility);
       window.addEventListener('online', refresh);
     });
@@ -178,92 +178,126 @@
   let displayedShot;
   const referencePath = () => '/jobs/' + id + '/references';
 
-  function showShot() {
-    const shot = galleryShots.find(item => String(item.shot) === shotSelect.value);
-    if (displayedShot !== shot?.shot) {
-      referenceGrid.replaceChildren();
-      for (const card of cards.values()) {
-        referenceObserver.unobserve(card.figure);
-        if (card.url) URL.revokeObjectURL(card.url);
-      }
-      cards.clear();
-      displayedShot = shot?.shot;
+  // Bound decoded image memory on mobile: one page, one request at a time.
+  let page = 0, generation = 0, loading = false;
+  const pageSize = 6;
+  const nav = document.createElement('div');
+  const prev = document.createElement('button'), next = document.createElement('button');
+  const pageLabel = document.createElement('span');
+  prev.type = next.type = 'button';
+  prev.textContent = '前の6枚'; next.textContent = '次の6枚';
+  nav.append(prev, pageLabel, next);
+  referenceGrid.before(nav);
+  prev.onclick = () => { page--; showShot(); };
+  next.onclick = () => { page++; showShot(); };
+  let signature = '';
+  let zoomUrl;
+  zoom.addEventListener('close', () => {
+    zoomImage.removeAttribute('src');
+    if (zoomUrl) URL.revokeObjectURL(zoomUrl);
+    zoomUrl = null;
+  });
+  function clearImages() {
+    generation++;
+    signature = '';
+    for (const card of cards.values()) {
+      card.figure.querySelector('img')?.removeAttribute('src');
+      if (card.url) URL.revokeObjectURL(card.url);
     }
-    if (!shot) return;
-    const accepted = shot.images.filter(image => image.accepted).length;
-    const total = shot.planned === null ? '' : ' / ' + shot.planned;
-    galleryStatus.textContent = '彩色済み ' + shot.images.length + total + '枚 · 採用済み ' + accepted + '枚';
-
-    for (const reference of shot.images) {
-      const cardKey = reference.name.match(/^shot-\d+-frame-\d+/)?.[0];
-      if (!cardKey || cards.get(cardKey)?.name === reference.name) continue;
-      const previous = cards.get(cardKey);
-      if (previous) {
-        referenceObserver.unobserve(previous.figure);
-        if (previous.url) URL.revokeObjectURL(previous.url);
-      }
-      const figure = document.createElement('figure');
-      const button = document.createElement('button');
-      const image = document.createElement('img');
-      const caption = document.createElement('figcaption');
-      const label = 'フレーム ' + (reference.frame + 1) +
-        (reference.accepted ? ' · 採用済み' : ' · 採用前');
-      image.alt = label;
-      image.decoding = 'async';
-      button.type = 'button';
-      button.className = 'referenceImage';
-      button.disabled = true;
-      button.append(image);
-      caption.textContent = label + ' · 読み込み中';
-      figure.append(button, caption);
-      if (previous) previous.figure.replaceWith(figure);
-      else {
-        const next = [...cards.keys()].sort().find(key => key > cardKey);
-        referenceGrid.insertBefore(figure, next ? cards.get(next).figure : null);
-      }
-      const card = {name: reference.name, figure};
-      cards.set(cardKey, card);
-      referenceObserver.observe(figure);
-      card.load = async () => {
+    cards.clear();
+    referenceGrid.replaceChildren();
+    if (zoom.open) zoom.close();
+  }
+  async function loadPage() {
+    if (loading || !gallery.open || document.hidden) return;
+    loading = true;
+    try {
+      for (const card of cards.values()) {
+        if (card.url || card.failed || !gallery.open || document.hidden) continue;
+        const token = generation;
         try {
-          const response = await request(referencePath() + '/' + encodeURIComponent(reference.name));
-          const blob = await response.blob();
-          if (cards.get(cardKey) !== card) return;
-          card.url = URL.createObjectURL(blob);
-          image.src = card.url;
-          caption.textContent = label;
-          button.disabled = false;
-          button.onclick = () => {
-            zoomImage.src = card.url;
-            zoomCaption.textContent = label;
-            zoom.showModal();
-          };
+          const blob = await (await request(referencePath() + '/' + encodeURIComponent(card.name))).blob();
+          if (token !== generation || !gallery.open || document.hidden) break;
+          // Decode only one original at a time and retain a small thumbnail.
+          const original = URL.createObjectURL(blob);
+          const img = new Image();
+          const canvas = document.createElement('canvas');
+          try {
+            img.src = original;
+            await img.decode();
+            if (token !== generation || !gallery.open || document.hidden) break;
+            const scale = Math.min(1, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+            canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+            canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+            canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+            const thumb = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', .8));
+            if (!thumb) throw new Error('thumbnail');
+            if (token !== generation || !gallery.open || document.hidden) break;
+            card.url = URL.createObjectURL(thumb);
+            card.image.src = card.url;
+            card.caption.textContent = card.label;
+            card.button.disabled = false;
+          } finally {
+            img.removeAttribute('src');
+            URL.revokeObjectURL(original);
+            canvas.width = canvas.height = 0;
+          }
         } catch {
-          if (cards.get(cardKey) !== card) return;
-          caption.textContent = label + ' · 再読み込み';
-          button.disabled = false;
-          button.textContent = '画像を再読み込み';
-          button.onclick = () => {
-            button.replaceChildren(image);
-            button.disabled = true;
-            card.load();
-          };
+          if (token !== generation) break;
+          card.failed = true;
+          card.caption.textContent = card.label + ' · 再読み込み';
+          card.button.disabled = false;
         }
-      };
+      }
+    } finally {
+      loading = false;
+      if (gallery.open && !document.hidden && [...cards.values()].some(c => !c.url && !c.failed)) loadPage();
     }
   }
-
-  const referenceObserver = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      referenceObserver.unobserve(entry.target);
-      const card = [...cards.values()].find(item => item.figure === entry.target);
-      card?.load();
+  function showShot() {
+    const shot = galleryShots.find(item => String(item.shot) === shotSelect.value);
+    if (!gallery.open || document.hidden || !shot) { clearImages(); return; }
+    if (displayedShot !== shot.shot) { page = 0; displayedShot = shot.shot; }
+    const images = shot.images;
+    page = Math.max(0, Math.min(page, Math.ceil(images.length / pageSize) - 1));
+    const visible = images.slice(page * pageSize, (page + 1) * pageSize);
+    galleryStatus.textContent = '彩色済み ' + images.length + (shot.planned == null ? '' : ' / ' + shot.planned) + '枚 · 採用済み ' + images.filter(i => i.accepted).length + '枚';
+    prev.disabled = page === 0; next.disabled = (page + 1) * pageSize >= images.length;
+    pageLabel.textContent = ' ' + (page + 1) + ' / ' + Math.max(1, Math.ceil(images.length / pageSize)) + ' ';
+    const sig = JSON.stringify([shot.shot, page, visible.map(i => [i.name, i.accepted])]);
+    if (sig === signature) return;
+    clearImages(); signature = sig;
+    for (const ref of visible) {
+      const figure = document.createElement('figure'), button = document.createElement('button'), image = document.createElement('img'), caption = document.createElement('figcaption');
+      const label = 'フレーム ' + (ref.frame + 1) + (ref.accepted ? ' · 採用済み' : ' · 採用前');
+      image.alt = label; image.decoding = 'async';
+      button.type = 'button'; button.className = 'referenceImage'; button.disabled = true;
+      button.append(image); caption.textContent = label + ' · 読み込み中';
+      figure.append(button, caption); referenceGrid.append(figure);
+      const card = {name: ref.name, figure, image, caption, button, label};
+      cards.set(ref.name, card);
+      button.onclick = async () => {
+        if (card.failed) { card.failed = false; button.disabled = true; loadPage(); return; }
+        const token = generation;
+        button.disabled = true;
+        try {
+          const blob = await (await request(referencePath() + '/' + encodeURIComponent(ref.name))).blob();
+          if (token !== generation || !gallery.open || document.hidden || zoom.open) return;
+          zoomUrl = URL.createObjectURL(blob);
+          zoomImage.src = zoomUrl; zoomCaption.textContent = label; zoom.showModal();
+        } catch { caption.textContent = label + ' · 拡大表示に失敗'; }
+        finally { button.disabled = false; }
+      };
     }
-  }, {rootMargin: '120px'});
+    loadPage();
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearImages();
+    else if (gallery.open) showShot();
+  });
 
   async function refreshGallery(force = false) {
-    if (gallerySupported === false || !id || galleryRequest ||
+    if (document.hidden || gallerySupported === false || !id || galleryRequest ||
         (gallerySupported && !gallery.open && !force) ||
         (!force && Date.now() < galleryRefreshAt)) return;
     galleryRefreshAt = Date.now() + 12_000;
@@ -302,8 +336,9 @@
   gallery.ontoggle = () => {
     if (gallery.open) {
       if (!galleryShots.length) galleryStatus.textContent = '基準画像を取得しています…';
+      showShot();
       refreshGallery(true);
-    }
+    } else clearImages();
   };
 
   const stopJob = document.getElementById('miraiStopJob');
