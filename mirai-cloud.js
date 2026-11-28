@@ -20,6 +20,7 @@
   const progressPanel = document.getElementById('miraiCloudProgress');
   const progressBar = document.getElementById('miraiProgressBar');
   const progressLabel = document.getElementById('miraiProgressLabel');
+  const lastCheck = document.getElementById('miraiLastCheck');
   const stageList = document.getElementById('miraiStageList');
   const backgroundNotice = document.getElementById('miraiBackground');
   const stages = [
@@ -44,12 +45,12 @@
     const percent = completed ? 100 : stage ? Math.floor(stage.from + fraction * (stage.to - stage.from)) : null;
     if (percent === null) progressBar.removeAttribute('value');
     else progressBar.value = percent;
-    progressLabel.textContent = percent === null ? '全体の進捗を取得中' :
+    progressLabel.textContent = percent === null ? '全体の進捗率は不明です' :
       completed ? '全体の進捗 100％' : '全体の進捗 約 ' + percent + '％';
     stageRows.forEach((row, i) => {
       const current = !completed && i === index;
       row.textContent = stages[i].label + (completed || i < index ? '（完了）' :
-        current ? '（処理中）' : '（待機中）');
+        current ? '（処理中）' : index < 0 ? '（状況不明）' : '（未開始）');
       if (current) row.setAttribute('aria-current', 'step');
       else row.removeAttribute('aria-current');
     });
@@ -135,15 +136,15 @@
     }
     eta.hidden = false;
     eta.textContent = finishAt && finishAt <= Date.now()
-      ? '予想終了時刻の目安を過ぎました。クラウドの処理状況を表示しています。'
+      ? '動画尺からの終了目安を過ぎました。新しい終了見込みは未確定です。'
       : finishAt
       ? '予想終了時刻（概算）: ' + new Date(finishAt).toLocaleTimeString('ja-JP', {hour:'2-digit', minute:'2-digit'}) + '　' + source
       : '予想終了時刻: 動画尺・クラウド側の予測時間が取得できず算出できません。';
   }
   panel.hidden = false;
   if (resume) {
-    start.textContent = '処理済みの動画を確認する';
-    status.textContent = 'アクセスキーを入力すると、保存済み動画の状態を確認できます。';
+    start.textContent = '処理状況を確認する';
+    status.textContent = 'アクセスキーを入力すると、この動画の処理状況を確認できます。';
   }
 
   async function request(path, options = {}) {
@@ -341,6 +342,7 @@
       for (;;) {
         const jobInfo = await (await request('/jobs/' + id)).json();
         const state = jobInfo.state;
+        lastCheck.textContent = 'クラウドへの最終照会 ' + new Date().toLocaleTimeString('ja-JP');
         if (!jobStartedAt) restoreEstimate();
         updateEta(jobInfo);
         if (state === 'failed') {
@@ -361,7 +363,7 @@
           saveEstimate();
         } else if (state === 'running') {
           backgroundNotice.hidden = false;
-          status.textContent = 'クラウドで処理中です。工程情報を待っています…';
+          status.textContent = 'クラウドへの処理依頼は受付済みです。工程データが届いていないため、進行中か停止中かは確認できません。';
           showProgress(jobInfo.progress);
           refreshGallery();
         } else if (state === 'cancelling') {
@@ -378,7 +380,12 @@
     } catch (error) {
       if (eta) eta.hidden = true;
       backgroundNotice.hidden = true;
-      status.textContent = error.message;
+      if (error instanceof TypeError || error.message.startsWith('サーバーへの接続に失敗')) {
+        progressPanel.hidden = true;
+        status.textContent = 'クラウドとの通信を確認できませんでした。' + error.message;
+      } else {
+        status.textContent = error.message;
+      }
     } finally {
       start.disabled = false;
     }
