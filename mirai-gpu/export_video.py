@@ -141,7 +141,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                 weight = (index - left) / (right - left)
                 chosen = [(references[left], left, 1-weight), (references[right], right, weight)]
             objects = read_masks(mask_directory, index-shot["start"])
-            output, painted, labels = render(frame, chosen, objects, reference_masks, anchors.copy())
+            output, painted, labels = render(frame, chosen, objects, reference_masks, anchors.copy(), target_frame=index)
             check = frame_quality(frame, output, painted, labels, names, previous, anchors)
             initial_reasons = list(check["reasons"])
             attempts = 0
@@ -162,7 +162,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                 gray = cv2.cvtColor(cv2.resize(frame, (w,h)), cv2.COLOR_BGR2GRAY)
                 repair = (gray, cv2.cvtColor(corrected, cv2.COLOR_BGR2LAB)[:, :, 1:])
                 output, painted, labels = render(frame, [(repair, index, 1.)], objects,
-                                                 {index: objects}, anchors.copy())
+                                                 {index: objects}, anchors.copy(), target_frame=index)
                 check = frame_quality(frame, output, painted, labels, names, previous, anchors)
                 if check["passed"]:
                     references[index] = repair

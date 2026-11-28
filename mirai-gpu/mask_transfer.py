@@ -18,22 +18,28 @@ def partition(masks, shape):
     return labels
 
 
-def gather(frame, reference, target_labels, reference_labels):
+def gather(frame, reference, target_labels, reference_labels, direct=False):
     gray, chroma = reference
     h, w = gray.shape
     target = cv2.cvtColor(cv2.resize(frame, (w, h)), cv2.COLOR_BGR2GRAY)
     source_ids = cv2.resize(reference_labels.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
     target_ids = cv2.resize(target_labels.astype(np.float32), (w, h), interpolation=cv2.INTER_NEAREST)
+    if direct:
+        return chroma.astype(np.float32), (source_ids == target_ids).astype(np.float32)
     forward = cv2.calcOpticalFlowFarneback(target, gray, None, .5, 4, 21, 3, 5, 1.2, 0)
     reverse = cv2.calcOpticalFlowFarneback(gray, target, None, .5, 4, 21, 3, 5, 1.2, 0)
     yy, xx = np.mgrid[:h, :w].astype(np.float32)
     mx, my = xx + forward[:, :, 0], yy + forward[:, :, 1]
+    # Pixel footprints extend half a pixel beyond their centers. Clamp within
+    # that footprint; tiny subpixel shifts must not erase the image border.
+    in_frame = (mx >= -.5) & (mx <= w-.5) & (my >= -.5) & (my <= h-.5)
+    mx, my = np.clip(mx, 0, w-1), np.clip(my, 0, h-1)
     def remap(a, interpolation=cv2.INTER_LINEAR):
-        return cv2.remap(a, mx, my, interpolation, borderMode=cv2.BORDER_CONSTANT)
+        return cv2.remap(a, mx, my, interpolation, borderMode=cv2.BORDER_REPLICATE)
     back = remap(reverse)
     residual = np.linalg.norm(forward + back, axis=2)
     difference = np.abs(target.astype(np.float32) - remap(gray).astype(np.float32))
-    valid = ((mx >= 0) & (mx <= w-1) & (my >= 0) & (my <= h-1)
+    valid = (in_frame
              & (residual <= 1.5) & (difference <= 24)
              & (remap(source_ids, cv2.INTER_NEAREST) == target_ids))
     # Mask-normalized interpolation prevents the bilinear sampler mixing colors
@@ -50,14 +56,14 @@ def gather(frame, reference, target_labels, reference_labels):
     return sampled, confidence
 
 
-def render(frame, references, masks, reference_masks, anchors):
+def render(frame, references, masks, reference_masks, anchors, target_frame=None):
     """references: iterable of (gray/chroma pair, reference frame id, weight)."""
     labels = partition(masks, frame.shape[:2])
     numerator = np.zeros((*frame.shape[:2], 2), np.float32)
     denominator = np.zeros(frame.shape[:2], np.float32)
     for reference, frame_id, weight in references:
         source_labels = partition(reference_masks[frame_id], frame.shape[:2])
-        color, confidence = gather(frame, reference, labels, source_labels)
+        color, confidence = gather(frame, reference, labels, source_labels, direct=target_frame == frame_id)
         # Upscale within each object's low-resolution support, then clip to its
         # full-resolution mask. This avoids color interpolation across contours.
         low_ids = cv2.resize(labels.astype(np.float32), (color.shape[1], color.shape[0]), interpolation=cv2.INTER_NEAREST)
