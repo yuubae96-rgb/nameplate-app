@@ -65,13 +65,13 @@ def prepare(source, destination, threshold):
             restored = shot / "restored.mkv"
             ffmpeg(
                 source, "-vf", f"trim=start_frame={start}:end_frame={end},{RESTORE},setpts=PTS-STARTPTS",
-                "-fps_mode", "passthrough", "-frames:v", str(end - start),
+                "-vsync", "0", "-frames:v", str(end - start),
                 "-c:v", "ffv1", "-an", str(restored),
             )
             targets = reference_indices(start, end)
             select = "+".join(f"eq(n,{frame - start})" for frame in targets)
             ffmpeg(
-                restored, "-vf", f"select='{select}'", "-fps_mode", "passthrough",
+                restored, "-vf", f"select='{select}'", "-vsync", "0",
                 "-start_number", "0", "-threads", "1", str(shot / "reference-%02d.png"),
             )
             references = [

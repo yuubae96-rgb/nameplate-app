@@ -20,7 +20,7 @@ def track_shot(predictor, video, frame_count, prompts):
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run(
             ["ffmpeg", "-nostdin", "-hide_banner", "-v", "error", "-xerror",
-             "-i", str(video), "-map", "0:V:0", "-fps_mode", "passthrough",
+             "-i", str(video), "-map", "0:V:0", "-vsync", "0",
              "-q:v", "2", "-start_number", "0", str(Path(directory) / "%08d.jpg")],
             check=True,
         )
