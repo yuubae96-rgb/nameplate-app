@@ -56,7 +56,14 @@
     });
     if (stage && !completed) {
       status.textContent = '工程 ' + (index + 1) + ' / ' + stages.length + '　' + stage.label +
-        (measured && progress.total > 1 ? '　' + progress.done + ' / ' + progress.total : '');
+        (measured && progress.total > 1 ? '　全体の基準画像・フレーム ' + progress.done + ' / ' + progress.total : '');
+      if (Number.isFinite(progress.shot) && Number.isFinite(progress.shotTotal)) {
+        status.textContent += ' ｜ 場面 ' + progress.shot + ' / ' + progress.shots +
+          ' ｜ 基準画像 ' + progress.shotDone + ' / ' + progress.shotTotal + '枚';
+      }
+      if (Number.isFinite(progress.retryAt)) {
+        status.textContent += ' ｜ 画像生成サービスの応答待ち・再試行中';
+      }
     }
   }
 
@@ -299,6 +306,105 @@
     }
   };
 
+  const stopJob = document.getElementById('miraiStopJob');
+  const purgeJob = document.getElementById('miraiPurgeJob');
+  const manageJobs = document.getElementById('miraiManageJobs');
+  const purgeHistory = document.getElementById('miraiPurgeHistory');
+  const controlsStatus = document.getElementById('miraiControlsStatus');
+  let controlsAvailable;
+  let currentState;
+
+  function showControls() {
+    stopJob.hidden = !controlsAvailable || currentState !== 'running';
+    purgeJob.hidden = !controlsAvailable || !['completed', 'failed', 'cancelled'].includes(currentState);
+  }
+
+  async function checkControls() {
+    try {
+      const response = await request('/job-controls');
+      const capabilities = await response.json();
+      controlsAvailable = capabilities.cancel === true && capabilities.purge === true;
+    } catch {
+      controlsAvailable = false;
+    }
+    showControls();
+  }
+
+  async function controlAction(button, action) {
+    button.disabled = true;
+    try {
+      await action();
+    } catch (error) {
+      controlsStatus.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  manageJobs.onclick = () => controlAction(manageJobs, async () => {
+    key = keyInput.value.trim();
+    if (!key) throw new Error('クラウド処理のアクセスキーを入力してください。');
+    await checkControls();
+    purgeHistory.hidden = !controlsAvailable;
+    controlsStatus.textContent = controlsAvailable
+      ? '削除の対象は完了・失敗・中止済みのジョブです。実行中の動画は中止完了後に削除できます。'
+      : 'クラウドの管理機能に接続できませんでした。クラウド側の更新とアクセスキーをご確認ください。';
+  });
+
+  stopJob.onclick = () => controlAction(stopJob, async () => {
+    if (!window.confirm('この動画のカラー化を中止しますか？')) return;
+    await request('/jobs/' + id + '/cancel', {method: 'POST'});
+    controlsStatus.textContent = '中止をリクエストしました。実行中の工程が止まるまでお待ちください。';
+    stopJob.hidden = true;
+  });
+
+  purgeJob.onclick = () => controlAction(purgeJob, async () => {
+    if (!window.confirm('この動画のアップロード元、基準画像、完成動画をクラウドからすべて削除しますか？')) return;
+    await request('/jobs/' + id, {method: 'DELETE'});
+    clearPurgedJob();
+  });
+
+  purgeHistory.onclick = () => controlAction(purgeHistory, async () => {
+    if (!window.confirm('終了した全ジョブのアップロード元、基準画像、完成動画をクラウドから削除しますか？')) return;
+    const response = await request('/jobs', {method: 'DELETE'});
+    const {deleted, skipped} = await response.json();
+    if (['completed', 'failed', 'cancelled'].includes(currentState)) clearPurgedJob();
+    controlsStatus.textContent = '削除済み ' + deleted + '件。実行中などで対象外 ' + skipped + '件。';
+  });
+
+  function clearPurgedJob() {
+    if (id) {
+      try {
+        localStorage.removeItem(estimateStorageKey(id));
+        sessionStorage.removeItem(estimateStorageKey(id));
+      } catch {}
+    }
+    const address = new URL(location.href);
+    address.searchParams.delete('miraiJob');
+    history.replaceState(null, '', address);
+    id = null;
+    resume = false;
+    currentState = 'deleted';
+    result.hidden = true;
+    gallery.hidden = true;
+    gallery.open = false;
+    gallerySupported = undefined;
+    galleryShots = [];
+    showShot();
+    progressPanel.hidden = true;
+    lastCheck.textContent = '';
+    estimateReset();
+    showControls();
+    start.textContent = '未来カラーでカラー化を始める';
+    status.textContent = 'この動画のクラウドデータを削除しました。';
+  }
+
+  function estimateReset() {
+    jobStartedAt = 0;
+    videoDurationSeconds = 0;
+    eta.hidden = true;
+  }
+
   start.onclick = async () => {
     const file = fileInput.files[0];
     key = keyInput.value.trim();
@@ -339,15 +445,23 @@
         backgroundNotice.hidden = false;
       }
       status.textContent = 'カラー化の状態を確認しています…';
+      checkControls();
       for (;;) {
         const jobInfo = await (await request('/jobs/' + id)).json();
         const state = jobInfo.state;
+        currentState = state;
+        showControls();
         lastCheck.textContent = 'クラウドへの最終照会 ' + new Date().toLocaleTimeString('ja-JP');
         if (!jobStartedAt) restoreEstimate();
         updateEta(jobInfo);
         if (state === 'failed') {
           newJob.hidden = false;
-          throw new Error('カラー化処理が失敗しました。');
+          const failedStage = stages.find(stage => stage.id === jobInfo.failure?.stage);
+          const httpStatus = jobInfo.failure?.httpStatus;
+          throw new Error('カラー化処理が失敗しました。' +
+            (failedStage ? ' 停止工程は「' + failedStage.label + '」です。' : '') +
+            (Number.isInteger(httpStatus) ? ' HTTP ' + httpStatus : ''));
+
         }
         if (state === 'completed') {
           refreshGallery(true);
@@ -365,6 +479,10 @@
           backgroundNotice.hidden = false;
           status.textContent = 'クラウドへの処理依頼は受付済みです。工程データが届いていないため、進行中か停止中かは確認できません。';
           showProgress(jobInfo.progress);
+          if (Number.isFinite(jobInfo.progress?.updatedAt)) {
+            lastCheck.textContent += ' ｜ 工程データ更新 ' +
+              new Date(jobInfo.progress.updatedAt * 1000).toLocaleTimeString('ja-JP');
+          }
           refreshGallery();
         } else if (state === 'cancelling') {
           status.textContent = '処理の中止を待っています…';
