@@ -7,8 +7,10 @@ import io
 import json
 import math
 import os
+import random
 from pathlib import Path
 import tempfile
+import time
 from urllib.request import Request, urlopen
 
 from PIL import Image, ImageOps
@@ -42,10 +44,38 @@ def vertex_session():
     return AuthorizedSession(credentials)
 
 
+def post_vertex(endpoint, payload):
+    for attempt in range(6):
+        response = vertex_session().post(endpoint, json=payload, timeout=180)
+        if response.status_code not in (429, 503):
+            response.raise_for_status()
+            return response
+
+        try:
+            error = response.json().get("error", {})
+        except ValueError:
+            error = {}
+        reasons = [
+            f"{detail.get('reason', '')} {detail.get('metadata', {}).get('quota_limit', '')}".strip()
+            for detail in error.get("details", [])
+        ]
+        if attempt == 5:
+            print(f"Vertex AI HTTP {response.status_code}; retries exhausted; {reasons}", flush=True)
+            response.raise_for_status()
+        header = response.headers.get("Retry-After", "")
+        backoff = min(60, 4 * 2**attempt) + random.uniform(0, 2)
+        wait = max(backoff, int(header)) if header.isdecimal() else backoff
+        if wait > 120:
+            print(f"Vertex AI requested a longer retry delay ({wait}s); {reasons}", flush=True)
+            response.raise_for_status()
+        print(f"Vertex AI HTTP {response.status_code}; retry in {wait:.0f}s; {reasons}", flush=True)
+        time.sleep(wait)
+
+
 def request_image(endpoint, jpeg, ratio):
     encoded = base64.b64encode(jpeg).decode()
     if endpoint.startswith("https://aiplatform.googleapis.com/"):
-        response = vertex_session().post(endpoint, json={
+        payload = {
             "contents": [{"role": "user", "parts": [
                 {"text": PROMPT},
                 {"inlineData": {"mimeType": "image/jpeg", "data": encoded}},
@@ -54,8 +84,8 @@ def request_image(endpoint, jpeg, ratio):
                 "responseModalities": ["IMAGE"],
                 "imageConfig": {"aspectRatio": ratio},
             },
-        }, timeout=180)
-        response.raise_for_status()
+        }
+        response = post_vertex(endpoint, payload)
         for candidate in response.json().get("candidates", []):
             for part in candidate.get("content", {}).get("parts", []):
                 inline = part.get("inlineData", {})
