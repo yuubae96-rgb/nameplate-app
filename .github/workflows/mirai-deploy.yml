@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     paths:
+      - 'video-colorizer.html'
+      - 'mirai-cloud.js'
       - 'mirai-cloud-backend/**'
       - '.github/workflows/mirai-deploy.yml'
 permissions:
@@ -17,6 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: node --check mirai-cloud.js
+  validate-backend:
+    needs: validate
+    if: ${{ vars.MIRAI_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Validate backend source
         run: |
           test -f mirai-cloud-backend/Dockerfile
@@ -26,8 +34,7 @@ jobs:
           test -f mirai-cloud-backend/tests/test_deployment.py
           python -m unittest discover -s mirai-cloud-backend/tests
   deploy:
-    needs: validate
-    if: ${{ vars.MIRAI_DEPLOY_ENABLED == 'true' }}
+    needs: validate-backend
     runs-on: ubuntu-latest
     environment: mirai-production
     permissions:
