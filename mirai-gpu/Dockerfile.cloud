@@ -1,0 +1,6 @@
+FROM python:3.11-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir 'flask>=3,<4' 'gunicorn>=23,<24' 'google-cloud-storage>=3,<4' 'opencv-python-headless>=4.11,<5' 'pillow>=10,<13'
+WORKDIR /app
+COPY cloud_web.py cloud_worker.py export_video.py color_references.py prepare_video.py ./
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--threads", "8", "--timeout", "300", "cloud_web:app"]
