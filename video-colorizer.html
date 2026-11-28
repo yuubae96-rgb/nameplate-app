@@ -11,6 +11,13 @@
 :root{--bg:#f4f5f7;--card:#fff;--ink:#17213a;--muted:#667188;--line:#d7dde6;--navy:#172239;--red:#e44945;--green:#14745f;--gold:#9a6d12}*{box-sizing:border-box}body{margin:0;background:var(--bg);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",sans-serif;color:var(--ink);padding-bottom:calc(28px + env(safe-area-inset-bottom))}.app{max-width:760px;margin:auto}.head{padding:calc(12px + env(safe-area-inset-top)) 18px 13px;background:linear-gradient(#33435f,#172239);color:#fff}.head h1{font-size:22px;margin:0}.head p{font-size:12px;opacity:.82;margin:5px 0 0}.main{padding:10px}.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:12px}.card h2{font-size:17px;margin:0 0 12px}.field{margin-bottom:12px}label{display:block;font-size:12px;font-weight:800;color:var(--muted);margin-bottom:5px}input,select{width:100%;min-height:46px;border:1px solid #cfd6e0;border-radius:12px;background:#fff;font:inherit;font-size:14px;padding:9px 11px}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:9px}.btn{width:100%;border:0;border-radius:13px;min-height:48px;padding:10px;font-weight:900;font-size:14px;background:#e9edf2;color:var(--ink)}.btn:disabled{opacity:.45}.primary{background:var(--red);color:#fff}.navy{background:var(--navy);color:#fff}.green{background:var(--green);color:#fff}.status{font-size:12px;line-height:1.6;color:var(--muted);margin-top:8px}.notice{font-size:12px;line-height:1.65;background:#eef4fb;padding:10px;border-radius:11px}.warn{background:#fff5dc;color:#6c5010}.progress{height:9px;background:#e3e7ec;border-radius:999px;overflow:hidden;margin-top:10px}.progress>div{height:100%;width:0;background:var(--red);transition:width .2s}.preview{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pane{background:#0b0b0b;border-radius:12px;overflow:hidden;position:relative;aspect-ratio:16/9}.pane video,.pane canvas{width:100%;height:100%;object-fit:contain;background:#000}.tag{position:absolute;left:8px;top:8px;background:#000a;color:#fff;padding:4px 7px;border-radius:7px;font-size:10px;font-weight:900}.thumbs{display:flex;gap:7px;overflow-x:auto;padding:4px 0 8px}.thumb{min-width:130px;background:#f5f6f8;border:1px solid var(--line);border-radius:10px;padding:6px}.thumb img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:7px;background:#111}.thumb div{font-size:10px;margin-top:4px;color:var(--muted)}.hidden{display:none!important}.save{display:flex;align-items:center;justify-content:center;text-decoration:none;margin-top:8px}.quality{display:flex;gap:7px;flex-wrap:wrap}.pill{font-size:11px;font-weight:800;background:#f2f4f7;padding:6px 9px;border-radius:999px}.footerNote{font-size:11px;line-height:1.6;color:var(--muted)}@media(max-width:540px){.preview{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}.card{padding:14px}}
 dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:1px solid var(--line);border-radius:18px;padding:22px;color:var(--ink);background:#fff}dialog::backdrop{background:#17223999}dialog h2{font-size:20px;margin:0 0 14px}.estimateRows{display:grid;grid-template-columns:auto 1fr;gap:10px;font-size:14px;margin:14px 0}.estimateRows dt{color:var(--muted)}.estimateRows dd{margin:0;font-weight:800;overflow-wrap:anywhere}.estimateActions{display:grid;gap:9px;margin-top:16px}#etaStatus{background:#eef4fb;padding:10px;border-radius:10px;margin-top:10px;font-size:13px;line-height:1.7;white-space:pre-line}
 [hidden]{display:none!important}
+#referenceGallery summary{cursor:pointer;font-weight:800}
+#referenceGallery .galleryGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:12px}
+#referenceGallery figure{margin:0;min-width:0}
+#referenceGallery img{display:block;width:100%;aspect-ratio:16/9;object-fit:contain;background:#182238;border-radius:8px}
+#referenceGallery figcaption{font-size:12px;line-height:1.4;padding:4px 0}
+#referenceGallery button.referenceImage{border:0;background:none;padding:0;width:100%;cursor:zoom-in}
+#referenceZoom img{display:block;width:100%;max-height:65dvh;object-fit:contain}
 </style>
 </head>
 <body>
@@ -36,11 +43,24 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 <ol id="miraiStageList" class="status"></ol>
 </div>
 <div id="miraiCloudEta" class="status" role="timer" aria-live="polite" hidden></div>
+<details id="referenceGallery" class="card" hidden>
+<summary>場面ごとのカラー基準画像を見る</summary>
+<p class="status">生成済みの画像を順次表示します。色の適用が確定した画像は「採用済み」に切り替わります。</p>
+<label for="referenceShot">表示する場面</label>
+<select id="referenceShot" disabled></select>
+<p id="referenceGalleryStatus" class="status" role="status"></p>
+<div id="referenceGrid" class="galleryGrid"></div>
+</details>
+<dialog id="referenceZoom">
+<form method="dialog"><button type="submit" class="btn">閉じる</button></form>
+<img id="referenceZoomImage" alt="拡大したカラー基準画像">
+<p id="referenceZoomCaption"></p>
+</dialog>
 <button id="miraiNewJob" type="button" class="btn" hidden>別の動画を選ぶ</button>
 <p id="miraiBackground" class="notice" hidden>クラウドが処理を受け付けました。YouTubeなどに切り替えても処理は続きます。このページに戻ると最新の状況を確認できます。</p>
 <p class="footerNote">予想終了時刻は動画尺からの仮目安です（動画尺の10倍、最低10分として計算）。ショット数や処理の混雑によって前後します。</p>
 <button id="miraiCloudDownload" type="button" class="btn green" hidden>カラー動画をダウンロード</button>
 </section>
 </main></div>
-<script src="./mirai-cloud.js?v=20261129-progress2" defer></script>
+<script src="./mirai-cloud.js?v=20261129-reference-gallery1" defer></script>
 </body></html>
