@@ -40,6 +40,7 @@ def align_reference(source, candidate):
 
 def load_references(root, source_shot, color_shot, color_root, endpoint):
     result = {}
+    reserved = {item["frame"] for item in source_shot["references"]}
     for source_ref, color_ref in zip(source_shot["references"], color_shot["references"], strict=True):
         if source_ref["frame"] != color_ref["frame"]:
             raise ValueError("Source and color reference frames disagree")
@@ -53,12 +54,41 @@ def load_references(root, source_shot, color_shot, color_root, endpoint):
             replacement = generate(source_path.read_bytes(), endpoint)
             candidate = cv2.imdecode(np.frombuffer(replacement, dtype=np.uint8), cv2.IMREAD_COLOR)
             corrected = align_reference(source, candidate)
+        reference_frame = source_ref["frame"]
         if corrected is None:
-            raise ValueError(f"Alignment failed after regeneration at frame {source_ref['frame']}")
+            # Keep the planned reference count using an independently colorized
+            # adjacent source frame, without crossing a shot boundary.
+            capture = cv2.VideoCapture(str(root / source_shot["restored"]))
+            try:
+                for offset in (-1, 1, -2, 2):
+                    alternate = reference_frame + offset
+                    if alternate in reserved or not source_shot["start"] <= alternate < source_shot["end_exclusive"]:
+                        continue
+                    if not capture.set(cv2.CAP_PROP_POS_FRAMES, alternate - source_shot["start"]):
+                        continue
+                    ok, frame = capture.read()
+                    if not ok:
+                        continue
+                    ok, png = cv2.imencode(".png", frame)
+                    if not ok:
+                        continue
+                    raw = generate(png.tobytes(), endpoint)
+                    image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+                    corrected = align_reference(frame, image) if image is not None else None
+                    if corrected is not None:
+                        print(f"Replaced unaligned reference {reference_frame} with frame {alternate}", flush=True)
+                        source = frame
+                        reference_frame = alternate
+                        reserved.add(alternate)
+                        break
+            finally:
+                capture.release()
+        if corrected is None:
+            raise ValueError(f"No aligned replacement within shot for frame {reference_frame}")
         height, width = corrected.shape[:2]
         gray = cv2.cvtColor(cv2.resize(source, (width, height), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
         chroma = cv2.cvtColor(corrected, cv2.COLOR_BGR2LAB)[:, :, 1:]
-        result[source_ref["frame"]] = (gray, chroma)
+        result[reference_frame] = (gray, chroma)
     return result
 
 
@@ -76,7 +106,7 @@ def warp_chroma(frame, reference):
 def write_frames(process, video, shot, references, dimensions, masks=None):
     anchors = {}
     cap = cv2.VideoCapture(str(video))
-    indices = list(references)
+    indices = sorted(references)
     count = 0
     cursor = 0
     try:
@@ -92,6 +122,9 @@ def write_frames(process, video, shot, references, dimensions, masks=None):
             right = indices[min(cursor + 1, len(indices) - 1)]
             if index in references:
                 chroma = references[index][1]
+            elif index < indices[0] or index > indices[-1]:
+                nearest = indices[0] if index < indices[0] else indices[-1]
+                chroma = warp_chroma(frame, references[nearest])
             else:
                 weight = (index - left) / (right - left)
                 chroma = cv2.addWeighted(warp_chroma(frame, references[left]), 1 - weight,
