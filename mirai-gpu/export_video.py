@@ -175,6 +175,12 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
             report.write(json.dumps(check) + "\n")
             report.flush()
             if not check["passed"]:
+                if hasattr(report, "name"):
+                    prefix = Path(report.name).parent / f"colored.debug-frame-{index:08d}"
+                    cv2.imwrite(str(prefix)+"-source.png",frame)
+                    cv2.imwrite(str(prefix)+"-output.png",output)
+                    np.savez_compressed(str(prefix)+"-masks.npz",**{str(k):v for k,v in objects.items()})
+                    Path(str(prefix)+"-report.json").write_text(json.dumps({**check,"object_labels":names},indent=2)+"\n",encoding="utf-8")
                 raise ValueError(f"Frame {index} failed quality checks after {attempts} repair attempts: {check['reasons']}")
             previous = {int(oid): np.asarray(value) for oid, value in check["objects"].items()}
             process.stdin.write(output.tobytes())

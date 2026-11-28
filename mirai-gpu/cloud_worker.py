@@ -24,6 +24,9 @@ def run():
             if report.exists():
                 bucket.blob(f"{prefix}/{report.name}").upload_from_filename(
                     str(report), content_type="application/x-ndjson" if suffix.endswith("jsonl") else "application/json")
+        for artifact in output.parent.glob("colored.debug-*"):
+            kind = "image/png" if artifact.suffix==".png" else "application/json" if artifact.suffix==".json" else "application/octet-stream"
+            bucket.blob(f"{prefix}/{artifact.name}").upload_from_filename(str(artifact),content_type=kind)
 
     def reference_cache(name, data=None):
         blob = bucket.blob(f"{prefix}/references/{name}")

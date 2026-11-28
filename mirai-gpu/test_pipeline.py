@@ -71,6 +71,19 @@ class PipelineTests(unittest.TestCase):
     def test_degenerate_boxes(self):
         self.assertEqual(box_iou([0,0,0,0],[0,0,0,0]),0)
 
+    def test_stabilization_does_not_cancel_pattern_chroma(self):
+        frame,mask,reference=fixture()
+        gray,color=reference
+        patch_mask=mask.copy(); patch_mask[40:,:]=False
+        color[patch_mask]=(148,143)
+        audit={}
+        out,painted,labels=render(frame,[(reference,0,1.)],{1:mask},{0:{1:mask}},
+                                 {1:np.array([150.,140.])},target_frame=0,audit=audit)
+        report=frame_quality(frame,out,painted,labels,{1:'kimono'},expected_colored=audit['expected_colored'])
+        self.assertTrue(report['passed'],report)
+        lab=cv2.cvtColor(out,cv2.COLOR_BGR2LAB).astype(float)
+        self.assertGreater(float(np.linalg.norm(lab[patch_mask,1:]-128,axis=1).min()),5)
+
     def test_white_motifs_are_preserved_but_lost_expected_color_fails(self):
         frame,mask,reference=fixture()
         gray,color=reference

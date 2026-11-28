@@ -96,7 +96,18 @@ def render(frame, references, masks, reference_masks, anchors, target_frame=None
             anchors[oid] = median.copy()
         delta = anchors[oid] - median
         if np.linalg.norm(delta) > 6:
-            chroma[region & colored_support] += delta
+            current, target = median-128, anchors[oid]-128
+            current_norm, target_norm = np.linalg.norm(current), np.linalg.norm(target)
+            if current_norm >= 5 and target_norm >= 5:
+                cosine = float(np.dot(current,target)/(current_norm*target_norm))
+                sine = float((current[0]*target[1]-current[1]*target[0])/(current_norm*target_norm))
+                rotation = np.array([[cosine,-sine],[sine,cosine]],np.float32)
+                selected = region & colored_support
+                vectors = chroma[selected]-128
+                magnitude = np.linalg.norm(vectors,axis=1)
+                desired = magnitude*np.clip(target_norm/current_norm,.25,2.)
+                desired[magnitude>=10] = np.maximum(desired[magnitude>=10],8.)
+                chroma[selected] = (vectors @ rotation.T)*(desired/np.maximum(magnitude,1e-6))[:,None]+128
     lab[:, :, 1:] = np.clip(chroma, 0, 255).astype(np.uint8)
     result = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
     result[~painted] = frame[~painted]
