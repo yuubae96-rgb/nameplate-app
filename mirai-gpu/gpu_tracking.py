@@ -11,6 +11,23 @@ SAM_CONFIG = "configs/sam2.1/sam2.1_hiera_b+.yaml"
 SAM_CHECKPOINT = "/opt/models/sam2.1_hiera_base_plus.pt"
 
 
+def box_iou(a, b):
+    width = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    height = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    intersection = width * height
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - intersection
+    return intersection / union
+
+
+def suppress_duplicate_boxes(detections, threshold=0.65):
+    kept = []
+    for candidate in sorted(detections, key=lambda item: item["score"], reverse=True):
+        if any(candidate["label"] == item["label"] and box_iou(candidate["box"], item["box"]) >= threshold for item in kept):
+            continue
+        kept.append(candidate)
+    return kept
+
+
 def detect(processor, model, image, labels, threshold=0.35):
     text = ". ".join(label.strip().lower().rstrip(".") for label in labels) + "."
     inputs = processor(images=image, text=text, return_tensors="pt").to("cuda")
@@ -30,7 +47,7 @@ def detect(processor, model, image, labels, threshold=0.35):
         box = [max(0, x0), max(0, y0), min(image.width, x1), min(image.height, y1)]
         if box[0] < box[2] and box[1] < box[3]:
             boxes.append({"label": str(name), "score": score, "box": box})
-    return boxes
+    return suppress_duplicate_boxes(boxes)
 
 
 def run(manifest_path, labels):
