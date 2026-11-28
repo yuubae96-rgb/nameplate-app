@@ -85,12 +85,21 @@ def request_image(endpoint, jpeg, ratio):
                 "imageConfig": {"aspectRatio": ratio},
             },
         }
-        response = post_vertex(endpoint, payload)
-        for candidate in response.json().get("candidates", []):
-            for part in candidate.get("content", {}).get("parts", []):
-                inline = part.get("inlineData", {})
-                if not part.get("thought") and inline.get("mimeType", "").startswith("image/"):
-                    return inline.get("data")
+        for attempt in range(3):
+            answer = post_vertex(endpoint, payload).json()
+            candidates = answer.get("candidates", [])
+            for candidate in candidates:
+                for part in candidate.get("content", {}).get("parts", []):
+                    inline = part.get("inlineData", {})
+                    if not part.get("thought") and inline.get("mimeType", "").startswith("image/") and inline.get("data"):
+                        return inline["data"]
+            blocked = answer.get("promptFeedback", {}).get("blockReason")
+            reasons = [candidate.get("finishReason", "UNKNOWN") for candidate in candidates]
+            print(f"Vertex AI returned no image; finish reasons={reasons}; block reason={blocked}", flush=True)
+            if blocked or any(reason in {"SAFETY", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "PROHIBITED_CONTENT", "RECITATION", "IMAGE_RECITATION", "BLOCKLIST", "SPII"} for reason in reasons):
+                raise ValueError("Vertex AI blocked this source reference")
+            if attempt < 2:
+                time.sleep(10 * (attempt + 1))
         return None
 
     request = Request(endpoint, data=json.dumps({
@@ -125,7 +134,7 @@ def generate(source, endpoint):
     return output.getvalue()
 
 
-def color_references(manifest_path, output, endpoint):
+def color_references(manifest_path, output, endpoint, reference_cache=None):
     output.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     results = []
@@ -138,7 +147,12 @@ def color_references(manifest_path, output, endpoint):
             name = f"shot-{index:04d}-frame-{reference['frame']:08d}-{digest[:16]}.png"
             target = output / name
             if not target.exists():
-                atomic_write(target, generate(source, endpoint))
+                data = reference_cache(name) if reference_cache else None
+                if data is None:
+                    data = generate(source, endpoint)
+                    if reference_cache:
+                        reference_cache(name, data)
+                atomic_write(target, data)
             references.append({"frame": reference["frame"], "image": name})
             print(f"Reference ready: shot {index + 1}, frame {reference['frame']}", flush=True)
         results.append({"start": shot["start"], "end_exclusive": shot["end_exclusive"], "references": references})

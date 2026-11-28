@@ -105,7 +105,7 @@ def write_frames(process, video, shot, references, dimensions):
     return count
 
 
-def export(source, output, endpoint):
+def export(source, output, endpoint, reference_cache=None):
     if output.exists():
         raise FileExistsError(output)
     metadata = json.loads(subprocess.check_output([
@@ -121,7 +121,7 @@ def export(source, output, endpoint):
         prepared, colored = root / "prepared", root / "colored"
         prepare(source, prepared, .4)
         manifest_path = prepared / "manifest.json"
-        color_manifest = color_references(manifest_path, colored, endpoint)
+        color_manifest = color_references(manifest_path, colored, endpoint, reference_cache)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         candidate = root / "candidate.mp4"
         command = [
