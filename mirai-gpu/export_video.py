@@ -98,9 +98,11 @@ def load_references(root, source_shot, color_shot, color_root, endpoint):
 
 def write_frames(process, video, shot, references, dimensions, mask_directory, names, report, endpoint):
     from mask_transfer import render, frame_quality, partition
+    from palette_evidence import UniformPaletteEvidence
     from tracked_export import read_masks
     reference_masks = {index: read_masks(mask_directory, index-shot["start"]) for index in references}
     samples = {}
+    uniform_evidence = UniformPaletteEvidence()
     for index, (gray, chroma) in references.items():
         labels = partition(reference_masks[index], (dimensions[1], dimensions[0]))
         labels = cv2.resize(labels.astype(np.float32), (gray.shape[1], gray.shape[0]), interpolation=cv2.INTER_NEAREST)
@@ -113,7 +115,9 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                     if any(term in name for term in ("face", "hand", "skin")) and sample[1] < 126:
                         continue
                     samples.setdefault(int(oid), []).append(sample)
+                    uniform_evidence.observe(int(oid), index, chroma[labels == oid])
     anchors = {oid: np.median(values, axis=0) for oid, values in samples.items()}
+    uniform_palettes = uniform_evidence.palettes()
     previous = None
     repairs = 0
     max_repairs = int(os.getenv("MIRAI_MAX_FRAME_REPAIRS", "12"))
@@ -142,7 +146,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                 chosen = [(references[left], left, 1-weight), (references[right], right, weight)]
             objects = read_masks(mask_directory, index-shot["start"])
             audit = {}
-            output, painted, labels = render(frame, chosen, objects, reference_masks, anchors.copy(), target_frame=index, audit=audit)
+            output, painted, labels = render(frame, chosen, objects, reference_masks, anchors.copy(), target_frame=index, audit=audit, uniform_palettes=uniform_palettes)
             check = frame_quality(frame, output, painted, labels, names, previous, anchors, expected_colored=audit.get("expected_colored"))
             initial_reasons = list(check["reasons"])
             attempts = 0
@@ -164,7 +168,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                 repair = (gray, cv2.cvtColor(corrected, cv2.COLOR_BGR2LAB)[:, :, 1:])
                 audit = {}
                 output, painted, labels = render(frame, [(repair, index, 1.)], objects,
-                                                 {index: objects}, anchors.copy(), target_frame=index, audit=audit)
+                                                 {index: objects}, anchors.copy(), target_frame=index, audit=audit, uniform_palettes=uniform_palettes)
                 check = frame_quality(frame, output, painted, labels, names, previous, anchors, expected_colored=audit.get("expected_colored"))
                 if check["passed"]:
                     references[index] = repair
@@ -173,6 +177,7 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
                     cursor = max(0, indices.index(index)-1)
             check.update(frame=index, repair_attempts=attempts, initial_reasons=initial_reasons)
             check["local_fill_pixels"] = int(audit.get("local_fill_pixels",0))
+            check["uniform_palette_evidence"] = audit.get("uniform_palette_evidence",[])
             report.write(json.dumps(check) + "\n")
             report.flush()
             if not check["passed"]:

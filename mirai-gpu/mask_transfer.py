@@ -82,7 +82,7 @@ def fill_contour_gaps(chroma, painted, labels, luminance, radius=2):
     return count
 
 
-def render(frame, references, masks, reference_masks, anchors, target_frame=None, audit=None):
+def render(frame, references, masks, reference_masks, anchors, target_frame=None, audit=None, uniform_palettes=None):
     """references: iterable of (gray/chroma pair, reference frame id, weight)."""
     labels = partition(masks, frame.shape[:2])
     numerator = np.zeros((*frame.shape[:2], 2), np.float32)
@@ -106,12 +106,15 @@ def render(frame, references, masks, reference_masks, anchors, target_frame=None
     chroma = np.full((*frame.shape[:2], 2), 128., np.float32)
     chroma[painted] = numerator[painted] / denominator[painted, None]
     filled=fill_contour_gaps(chroma,painted,labels,lab[:,:,0],radius=max(2,round(min(frame.shape[:2])/240)))
+    from palette_evidence import fill_uniform_surfaces
+    uniform_evidence=fill_uniform_surfaces(chroma,painted,labels,uniform_palettes or {})
     # Neutral motifs, white clouds and black details are legitimate parts of a
     # colored object. Preserve them and measure expected color spatially.
     colored_support = np.linalg.norm(chroma-128, axis=2) >= 5
     if audit is not None:
         audit["expected_colored"] = painted & (np.linalg.norm(chroma-128, axis=2) >= 10)
         audit["local_fill_pixels"] = filled
+        audit["uniform_palette_evidence"] = uniform_evidence
     for oid in np.unique(labels):
         if oid == 0:
             continue

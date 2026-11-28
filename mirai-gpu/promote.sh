@@ -35,11 +35,15 @@ if 'serviceAccountName' in old: task['serviceAccountName']=old['serviceAccountNa
 container=task['containers'][0]
 if container['image']!=sys.argv[2]:
     raise SystemExit('The requested image differs from the staging job image')
+worker_args=['-c','import torch; assert torch.cuda.is_available(), "GPU allocation is required before image generation"; import runpy; runpy.run_path("/app/mirai/cloud_worker.py", run_name="__main__")']
+if container.get('command')!=['python'] or container.get('args')!=worker_args:
+    raise SystemExit('Staging must verify the baked worker, not a development source bootstrap')
+source_metadata=[e for e in container.get('env',[]) if e['name'] in {'MIRAI_CODE_REVISION','MIRAI_CODE_SHA256'}]
 container['image']=sys.argv[2]; container['command']=['python']
-container['args']=['-c','import torch; assert torch.cuda.is_available(), "GPU allocation is required before image generation"; import runpy; runpy.run_path("/app/mirai/cloud_worker.py", run_name="__main__")']
+container['args']=worker_args
 # Keep production storage/AI settings and let the gateway supply each job id.
 container['env']=[e for e in old['containers'][0].get('env',[]) if e['name'] not in {'MIRAI_JOB_ID','MIRAI_CODE_REVISION','MIRAI_CODE_SHA256'}]
-container['env'] += [e for e in staging['spec']['template']['spec']['template']['spec']['containers'][0].get('env',[]) if e['name'] in {'MIRAI_CODE_REVISION','MIRAI_CODE_SHA256'}]
+container['env'] += source_metadata
 task['timeoutSeconds']='3600'
 document={'apiVersion':staging['apiVersion'],'kind':'Job','metadata':{'name':'mirai-web-export'},'spec':staging['spec']}
 (p/'promoted-job.json').write_text(json.dumps(document))
