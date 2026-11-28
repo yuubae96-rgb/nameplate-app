@@ -255,6 +255,8 @@ def export(source, output, endpoint, reference_cache=None):
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(candidate),
                         "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"], check=True)
         summary = {"pipeline": "mask-transfer-v2", "frames_checked": written,
+                   "source_revision": os.getenv("MIRAI_CODE_REVISION", "unrecorded"),
+                   "source_archive_sha256": os.getenv("MIRAI_CODE_SHA256", "unrecorded"),
                    "inspection_stage": "preencode", "encoded_video_decode_verified": True,
                    "automatic_checks_passed": True, "manual_review_required": True,
                    "semantic_color_accuracy_verified": False,
