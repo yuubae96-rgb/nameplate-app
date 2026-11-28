@@ -1,6 +1,7 @@
 """Independently color each prepared reference using the existing image API."""
 import argparse
 import base64
+from functools import lru_cache
 import hashlib
 import io
 import json
@@ -32,6 +33,44 @@ def atomic_write(path, data):
             temporary.unlink(missing_ok=True)
 
 
+@lru_cache(maxsize=1)
+def vertex_session():
+    from google.auth import default
+    from google.auth.transport.requests import AuthorizedSession
+
+    credentials, _ = default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
+    return AuthorizedSession(credentials)
+
+
+def request_image(endpoint, jpeg, ratio):
+    encoded = base64.b64encode(jpeg).decode()
+    if endpoint.startswith("https://aiplatform.googleapis.com/"):
+        response = vertex_session().post(endpoint, json={
+            "contents": [{"role": "user", "parts": [
+                {"text": PROMPT},
+                {"inlineData": {"mimeType": "image/jpeg", "data": encoded}},
+            ]}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {"aspectRatio": ratio},
+            },
+        }, timeout=180)
+        response.raise_for_status()
+        for candidate in response.json().get("candidates", []):
+            for part in candidate.get("content", {}).get("parts", []):
+                inline = part.get("inlineData", {})
+                if not part.get("thought") and inline.get("mimeType", "").startswith("image/"):
+                    return inline.get("data")
+        return None
+
+    request = Request(endpoint, data=json.dumps({
+        "action": "generateImage", "prompt": PROMPT, "aspectRatio": ratio,
+        "sceneReference": "data:image/jpeg;base64," + encoded, "refineMode": True,
+    }).encode(), headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=180) as response:
+        return json.load(response).get("data")
+
+
 def generate(source, endpoint):
     with Image.open(io.BytesIO(source)) as original:
         image = original.convert("RGB")
@@ -43,16 +82,10 @@ def generate(source, endpoint):
     padded = ImageOps.pad(image, (width, height), color="black")
     encoded = io.BytesIO()
     padded.save(encoded, format="JPEG", quality=95)
-    request = Request(endpoint, data=json.dumps({
-        "action": "generateImage", "prompt": PROMPT, "aspectRatio": ratio,
-        "sceneReference": "data:image/jpeg;base64," + base64.b64encode(encoded.getvalue()).decode(),
-        "refineMode": True,
-    }).encode(), headers={"Content-Type": "application/json"})
-    with urlopen(request, timeout=180) as response:
-        result = json.load(response)
-    if not isinstance(result.get("data"), str) or not result["data"]:
+    data = request_image(endpoint, encoded.getvalue(), ratio)
+    if not isinstance(data, str) or not data:
         raise ValueError("Image service did not return a colored image")
-    with Image.open(io.BytesIO(base64.b64decode(result["data"], validate=True))) as returned:
+    with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as returned:
         if abs(math.log(returned.width / returned.height / RATIOS[ratio])) > 0.08:
             raise ValueError("Image service returned an incompatible aspect ratio")
         aligned = returned.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
