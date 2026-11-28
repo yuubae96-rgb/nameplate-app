@@ -1,6 +1,6 @@
 (() => {
   const endpoint = document.querySelector('meta[name="mirai-cloud-endpoint"]')?.content;
-  if (!endpoint || !/^https:\/\/[a-z0-9-]+\.run\.app$/.test(endpoint)) return;
+  if (!endpoint || !/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.run\.app$/.test(endpoint)) return;
   const panel = document.getElementById('miraiCloud');
   const start = document.getElementById('miraiCloudStart');
   const status = document.getElementById('miraiCloudStatus');
