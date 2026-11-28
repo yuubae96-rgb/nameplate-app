@@ -39,7 +39,7 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 <div id="miraiCloudStatus" class="status" role="status"></div>
 <div id="miraiLastCheck" class="status"></div>
 <div id="miraiCloudProgress" hidden>
-<label for="miraiProgressBar" id="miraiProgressLabel">全体の進捗率は不明です</label>
+<label for="miraiProgressBar" id="miraiProgressLabel">進捗率：クラウドからの工程報告待ち</label>
 <progress id="miraiProgressBar" max="100" style="width:100%"></progress>
 <ol id="miraiStageList" class="status"></ol>
 </div>
@@ -68,5 +68,5 @@ dialog{width:min(520px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 <button id="miraiCloudDownload" type="button" class="btn green" hidden>カラー動画をダウンロード</button>
 </section>
 </main></div>
-<script src="./mirai-cloud.js?v=20261129-ios-memory1" defer></script>
+<script src="./mirai-cloud.js?v=20261129-progress2" defer></script>
 </body></html>
