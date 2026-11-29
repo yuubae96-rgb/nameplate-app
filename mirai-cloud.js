@@ -306,10 +306,10 @@
     galleryRequest = request(referencePath());
     try {
       const {shots} = await (await galleryRequest).json();
-      gallerySupported = true;
-      const firstReveal = gallery.hidden;
+      const firstAvailable = !gallerySupported && shots.length > 0;
+      if (shots.length > 0) gallerySupported = true;
       gallery.hidden = false;
-      if (firstReveal) gallery.open = true;
+      if (firstAvailable) gallery.open = true;
       const selected = shotSelect.value;
       galleryShots = shots;
       shotSelect.replaceChildren(...shots.map(shot => {
@@ -503,6 +503,7 @@
         else { eta.hidden = false; eta.textContent = '予想終了時刻：工程報告が届いてから表示します。'; }
         if (state === 'failed') {
           newJob.hidden = false;
+          refreshGallery(true);
           const failedStage = stages.find(stage => stage.id === jobInfo.failure?.stage);
           const httpStatus = jobInfo.failure?.httpStatus;
           throw new Error('カラー化処理が失敗しました。' +
