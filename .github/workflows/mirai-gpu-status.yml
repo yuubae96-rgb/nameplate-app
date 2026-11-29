@@ -30,3 +30,19 @@ jobs:
             jq '{execution: .metadata.name, status: (.status | {startTime, completionTime, runningCount,
               succeededCount, failedCount, conditions: [.conditions[]? | {type, status, reason, message}]})}' |
             tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check production job access and accelerator
+        run: |
+          set -euo pipefail
+          project=gen-lang-client-0662309151
+          region=asia-southeast1
+          job=mirai-web-export
+          gcloud run jobs describe "$job" --project="$project" --region="$region" --format=json |
+            jq -e '.spec.template.spec.template.spec |
+              {accelerator: .nodeSelector["run.googleapis.com/accelerator"],
+               gpu: .containers[0].resources.limits["nvidia.com/gpu"]} | select(.accelerator == "nvidia-l4" and .gpu == "1")'
+          token=$(gcloud auth print-access-token)
+          curl --fail --silent --show-error --header "Authorization: Bearer $token" \
+            --header 'Content-Type: application/json' \
+            --data '{"permissions":["run.jobs.update"]}' \
+            "https://run.googleapis.com/v2/projects/$project/locations/$region/jobs/$job:testIamPermissions" |
+            jq -e '(.permissions // []) | index("run.jobs.update") != null'
