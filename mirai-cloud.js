@@ -178,7 +178,11 @@
       ...options, headers: {...options.headers, Authorization: 'Bearer ' + key},
       cache: 'no-store',
     });
-    if (!reply.ok) throw new Error('サーバーへの接続に失敗しました（HTTP ' + reply.status + '）');
+    if (!reply.ok) {
+      const error = new Error('サーバーへの接続に失敗しました（HTTP ' + reply.status + '）');
+      error.status = reply.status;
+      throw error;
+    }
     return reply;
   }
 
@@ -316,7 +320,7 @@
   });
 
   async function refreshGallery(force = false) {
-    if (document.hidden || gallerySupported === false || !id || galleryRequest ||
+    if (document.hidden || !id || galleryRequest ||
         (!force && Date.now() < galleryRefreshAt)) return;
     galleryRefreshAt = Date.now() + 12_000;
     galleryRequest = request(referencePath());
@@ -342,9 +346,13 @@
       if (!shots.length) galleryStatus.textContent = '基準画像の準備を待っています。';
       showShot();
     } catch (error) {
-      if (!gallerySupported && error.message.includes('HTTP 404')) {
+      if (!gallerySupported && [404, 405, 501].includes(error.status)) {
+        gallerySupported = false;
+        galleryRefreshAt = Date.now() + 60_000;
         gallery.hidden = false;
-        galleryStatus.textContent = '基準画像の取得先がまだ利用できません。次回の確認で再試行します。';
+        gallery.open = true;
+        galleryStatus.textContent = 'この処理の基準写真を取得できません（HTTP ' + error.status +
+          '）。動画処理の終了結果は引き続き確認します。';
         return;
       }
       galleryStatus.textContent = '基準画像を取得できませんでした。時間をおいて開き直してください。';
@@ -356,6 +364,7 @@
   shotSelect.onchange = showShot;
   gallery.ontoggle = () => {
     if (gallery.open) {
+      if (gallerySupported === false) return;
       if (!galleryShots.length) galleryStatus.textContent = '基準画像を取得しています…';
       showShot();
       refreshGallery(true);
@@ -421,7 +430,12 @@
       if (currentState === 'running') currentState = 'cancelling';
       controlsStatus.textContent = '中止を受け付けました。クラウドの終了確認を待っています。';
     } catch (error) {
-      controlsStatus.textContent = '中止を受け付けたか確認できません。' + error.message;
+      if ([404, 405, 501].includes(error.status)) {
+        controlsStatus.textContent = 'クラウドが中止リクエストを受け付けませんでした（HTTP ' +
+          error.status + '）。処理が止まったかは確認できていません。';
+      } else {
+        controlsStatus.textContent = '中止を受け付けたか確認できません。' + error.message;
+      }
     } finally {
       cancelPending = false;
       showControls();
