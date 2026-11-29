@@ -1,0 +1,51 @@
+name: Mirai Cloud Run release
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mirai-release.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: mirai-cloud-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PROJECT: gen-lang-client-0662309151
+      REGION: asia-southeast1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release manifest
+        run: |
+          set -euo pipefail
+          prefix="$REGION-docker.pkg.dev/$PROJECT/mirai-color/"
+          jq -e --arg prefix "$prefix" '
+            type == "object" and length == 1 and
+            (.gateway | type == "string" and startswith($prefix) and
+              (ltrimstr($prefix) | test("^[a-z0-9][a-z0-9._-]*@sha256:[a-f0-9]{64}$")))
+          ' mirai-release.json >/dev/null
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/170018803627/locations/global/workloadIdentityPools/mirai-github/providers/nameplate-main
+          service_account: mirai-github-deploy@gen-lang-client-0662309151.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Deploy gateway revision without shifting production traffic
+        run: |
+          set -euo pipefail
+          image=$(jq -er .gateway mirai-release.json)
+          revision=$(gcloud run services update mirai-web \
+            --project="$PROJECT" --region="$REGION" --image="$image" \
+            --no-traffic --format='value(status.latestCreatedRevisionName)')
+          test -n "$revision"
+          gcloud run revisions describe "$revision" --project="$PROJECT" \
+            --region="$REGION" --format=json |
+            jq -e --arg image "$image" '
+              .status.imageDigest == $image and
+              any(.status.conditions[]; .type == "Ready" and .status == "True")
+            ' >/dev/null
+          printf 'Ready gateway revision: %s\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
