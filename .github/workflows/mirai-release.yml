@@ -74,12 +74,34 @@ jobs:
                 .metadata.annotations["run.googleapis.com/operation-id"])
             end
           ' "$work/service.json" > "$work/release.json"
-          gcloud run services replace "$work/release.json" --project="$PROJECT" --region="$REGION"
-          test -n "$revision"
+          token=$(gcloud auth print-access-token)
+          http=$(curl --silent --show-error --output "$work/response.json" --write-out '%{http_code}' \
+            --request PUT --header "Authorization: Bearer $token" \
+            --header 'Content-Type: application/json' --data-binary @"$work/release.json" \
+            "https://$REGION-run.googleapis.com/apis/serving.knative.dev/v1/namespaces/$PROJECT/services/mirai-web")
+          unset token
+          if [[ "$http" != 200 ]]; then
+            echo "Cloud Run replaceService returned HTTP $http" >&2
+            jq -r '.error.status // empty' "$work/response.json" >&2
+            exit 1
+          fi
+          for attempt in {1..24}; do
+            if gcloud run revisions describe "$revision" --project="$PROJECT" --region="$REGION" \
+              --format=json > "$work/revision.json" 2>/dev/null &&
+              jq -e 'any(.status.conditions[]?; .type == "Ready" and .status != "Unknown")' \
+                "$work/revision.json" >/dev/null; then
+              break
+            fi
+            sleep 5
+          done
           gcloud run revisions describe "$revision" --project="$PROJECT" \
             --region="$REGION" --format=json |
             jq -e --arg image "$image" '
               .status.imageDigest == $image and
               any(.status.conditions[]; .type == "Ready" and .status == "True")
+            ' >/dev/null
+          gcloud run services describe mirai-web --project="$PROJECT" --region="$REGION" --format=json |
+            jq -e --arg active "$active" '
+              any(.status.traffic[]; .revisionName == $active and .percent == 100)
             ' >/dev/null
           printf 'Ready gateway revision: %s\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
