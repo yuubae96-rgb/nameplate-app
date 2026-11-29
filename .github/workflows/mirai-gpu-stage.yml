@@ -20,7 +20,7 @@ concurrency:
 jobs:
   stage:
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       PROJECT: gen-lang-client-0662309151
       REGION: asia-southeast1
@@ -38,11 +38,13 @@ jobs:
           fi
           prefix="$REGION-docker.pkg.dev/$PROJECT/mirai-color/worker-candidate@"
           jq -e --arg prefix "$prefix" '
-            type == "object" and length == 1 and
+            type == "object" and ((keys - ["image", "resume"]) | length == 0) and
+            ((.resume // "") | type == "string" and test("^([a-f0-9]{32})?$")) and
             (.image | type == "string" and startswith($prefix) and
               (ltrimstr($prefix) | test("^sha256:[a-f0-9]{64}$")))
           ' <<<"$input" >/dev/null
           printf 'image=%s\n' "$(jq -er .image <<<"$input")" >> "$GITHUB_OUTPUT"
+          printf 'resume=%s\n' "$(jq -r '.resume // ""' <<<"$input")" >> "$GITHUB_OUTPUT"
           python3 -m py_compile .github/mirai/check_gpu_export.py
       - uses: google-github-actions/auth@v2
         with:
@@ -53,19 +55,23 @@ jobs:
         id: candidate
         env:
           IMAGE: ${{ steps.manifest.outputs.image }}
+          RESUME_RESULT: ${{ steps.manifest.outputs.resume }}
         run: |
           set -euo pipefail
           gcloud run jobs describe "$JOB" --project="$PROJECT" --region="$REGION" --format=json |
             jq -e '.spec.template.spec.template.spec |
               .nodeSelector["run.googleapis.com/accelerator"] == "nvidia-l4" and
               (.containers | length == 1 and .[0].resources.limits["nvidia.com/gpu"] == "1")' >/dev/null
-          result=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+          result="$RESUME_RESULT"
+          if [[ -z "$result" ]]; then
+            result=$(python3 -c 'import os, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "mirai-gpu-staging:" + os.environ["GITHUB_RUN_ID"]).hex)')
+          fi
           program=$(base64 -w0 .github/mirai/check_gpu_export.py)
           gcloud run jobs update "$JOB" --project="$PROJECT" --region="$REGION" \
             --image="$IMAGE" --command=python \
             --args="^|^-c|import base64;exec(base64.b64decode('$program'))" \
             --update-env-vars="MIRAI_JOB_ID=$result,MIRAI_TRACKING=sam2" \
-            --tasks=1 --max-retries=0 --task-timeout=35m --quiet
+            --tasks=1 --max-retries=0 --task-timeout=65m --quiet
           printf 'result=%s\n' "$result" >> "$GITHUB_OUTPUT"
       - name: Run GPU export on real footage and wait for the result
         env:

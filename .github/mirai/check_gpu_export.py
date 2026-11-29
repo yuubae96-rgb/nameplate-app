@@ -7,6 +7,7 @@ import runpy
 import subprocess
 from tempfile import TemporaryDirectory
 
+from google.api_core.exceptions import PreconditionFailed
 from google.cloud import storage
 import torch
 
@@ -30,9 +31,13 @@ with TemporaryDirectory() as directory:
         ],
         check=True,
     )
-    bucket.blob(f"{prefix}/source").upload_from_filename(
-        clip, content_type="video/mp4", if_generation_match=0,
-    )
+    source = bucket.blob(f"{prefix}/source")
+    try:
+        source.upload_from_filename(clip, content_type="video/mp4", if_generation_match=0)
+    except PreconditionFailed:
+        if source.download_as_bytes() != clip.read_bytes():
+            raise RuntimeError("Existing GPU test input differs from the generated fixture")
+        print(f"Resuming test result {job_id} with its cached references", flush=True)
 
 runpy.run_path("/app/mirai/cloud_worker.py", run_name="__main__")
 report = json.loads(bucket.blob(f"{prefix}/colored.quality.json").download_as_bytes())
