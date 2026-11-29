@@ -240,7 +240,14 @@ def export(source, output, endpoint, reference_cache=None):
             metadata = video_metadata(source)
             width, height = metadata["width"], metadata["height"]
         prepared, colored = root / "prepared", root / "colored"
-        prepare(source, prepared, .4)
+        reference_mode = os.getenv("MIRAI_REFERENCE_MODE", "standard")
+        if reference_mode == "standard":
+            minimum, max_gap = 4, max(1, round(Fraction(fps)))
+        elif reference_mode == "high":
+            minimum, max_gap = 36, 12
+        else:
+            raise ValueError("MIRAI_REFERENCE_MODE must be standard or high")
+        prepare(source, prepared, .4, minimum=minimum, max_gap=max_gap)
         manifest_path = prepared / "manifest.json"
         color_manifest = color_references(manifest_path, colored, endpoint, reference_cache)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -267,7 +274,7 @@ def export(source, output, endpoint, reference_cache=None):
                 with report_path.open("w", encoding="utf-8") as report:
                     for shot_number, (shot, color_shot) in enumerate(zip(manifest["shots"], color_manifest["shots"], strict=True)):
                         references = load_references(prepared, shot, color_shot, colored, endpoint)
-                        if len(references) < min(36, shot["end_exclusive"]-shot["start"]):
+                        if len(references) < shot["required_reference_count"]:
                             raise ValueError("Insufficient distinct aligned shot references")
                         mask_directory = root / f"masks-{shot_number:04d}"
                         names = cache_masks(prepared, shot, models, mask_directory)
@@ -288,6 +295,7 @@ def export(source, output, endpoint, reference_cache=None):
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(candidate),
                         "-map", "0:v:0", "-map", "0:a?", "-f", "null", "-"], check=True)
         summary = {"pipeline": "mask-transfer-v2", "frames_checked": written,
+                   "reference_mode": reference_mode,
                    "source_revision": os.getenv("MIRAI_CODE_REVISION", "unrecorded"),
                    "source_archive_sha256": os.getenv("MIRAI_CODE_SHA256", "unrecorded"),
                    "inspection_stage": "preencode", "encoded_video_decode_verified": True,
