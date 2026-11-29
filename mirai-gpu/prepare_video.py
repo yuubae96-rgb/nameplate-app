@@ -51,7 +51,7 @@ def reference_indices(start, end, minimum=36, max_gap=12):
     ]
 
 
-def prepare(source, destination, threshold):
+def prepare(source, destination, threshold, *, minimum=36, max_gap=12):
     if destination.exists():
         raise FileExistsError(destination)
     shots = scan(source, threshold)
@@ -69,7 +69,7 @@ def prepare(source, destination, threshold):
                 "-vsync", "0", "-frames:v", str(end - start),
                 "-c:v", "ffv1", "-an", str(restored),
             )
-            targets = reference_indices(start, end)
+            targets = reference_indices(start, end, minimum, max_gap)
             select = "+".join(f"eq(n,{frame - start})" for frame in targets)
             ffmpeg(
                 restored, "-vf", f"select='{select}'", "-vsync", "0",
@@ -84,8 +84,8 @@ def prepare(source, destination, threshold):
             manifest["shots"].append({
                 "start": start, "end_exclusive": end,
                 "restored": f"{shot.name}/{restored.name}", "references": references,
-                "required_reference_count": min(36, end-start),
-                "short_shot_all_frames": end-start < 36,
+                "required_reference_count": min(minimum, end-start),
+                "short_shot_all_frames": len(targets) == end-start,
             })
             print(f"Prepared shot {index + 1}/{len(shots)}", flush=True)
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
