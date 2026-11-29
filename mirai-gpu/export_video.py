@@ -2,6 +2,7 @@
 import os
 import argparse
 import json
+from fractions import Fraction
 from pathlib import Path
 import subprocess
 import tempfile
@@ -198,19 +199,46 @@ def write_frames(process, video, shot, references, dimensions, mask_directory, n
     return count
 
 
-def export(source, output, endpoint, reference_cache=None):
-    if output.exists():
-        raise FileExistsError(output)
-    metadata = json.loads(subprocess.check_output([
+def video_metadata(source):
+    return json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "V:0",
         "-show_entries", "stream=width,height,r_frame_rate,avg_frame_rate",
         "-of", "json", str(source),
     ]))["streams"][0]
-    if metadata["r_frame_rate"] != metadata["avg_frame_rate"]:
-        raise ValueError("Variable or ambiguous frame rate is unsupported by this exporter")
+
+
+def normalize_variable_rate(source, root, metadata):
+    nominal = metadata["r_frame_rate"]
+    average = metadata["avg_frame_rate"]
+    if nominal == average and nominal != "0/0":
+        return source, nominal
+    # Preserve a typical source cadence, limiting inferred rates from VFR timestamps.
+    rate = Fraction(nominal) if nominal != "0/0" else Fraction(0)
+    if not 1 <= rate <= 120:
+        rate = Fraction(average) if average != "0/0" else Fraction(0)
+    if not 1 <= rate <= 120:
+        rate = Fraction(30)
+    fps = f"{rate.numerator}/{rate.denominator}"
+    normalized = root / "constant-rate.mkv"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(source),
+        "-map", "0:V:0", "-map", "0:a?", "-vf", f"fps={fps}:start_time=0",
+        "-c:v", "ffv1", "-c:a", "aac", str(normalized),
+    ], check=True)
+    return normalized, fps
+
+
+def export(source, output, endpoint, reference_cache=None):
+    if output.exists():
+        raise FileExistsError(output)
+    metadata = video_metadata(source)
     width, height = metadata["width"], metadata["height"]
     with tempfile.TemporaryDirectory(dir=output.parent) as work:
         root = Path(work)
+        source, fps = normalize_variable_rate(source, root, metadata)
+        if source == root / "constant-rate.mkv":
+            metadata = video_metadata(source)
+            width, height = metadata["width"], metadata["height"]
         prepared, colored = root / "prepared", root / "colored"
         prepare(source, prepared, .4)
         manifest_path = prepared / "manifest.json"
@@ -220,7 +248,7 @@ def export(source, output, endpoint, reference_cache=None):
         command = [
             "ffmpeg", "-nostdin", "-v", "error", "-xerror",
             "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", f"{width}x{height}",
-            "-framerate", metadata["r_frame_rate"], "-i", "pipe:0", "-i", str(source),
+            "-framerate", fps, "-i", "pipe:0", "-i", str(source),
             "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264",
             "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-movflags", "+faststart", str(candidate),
