@@ -1,0 +1,74 @@
+name: Mirai GPU production
+on:
+  workflow_call:
+    inputs:
+      image:
+        type: string
+        required: true
+  workflow_run:
+    workflows: [Mirai GPU staging]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: mirai-cloud-production
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PROJECT: gen-lang-client-0662309151
+      REGION: asia-southeast1
+      JOB: mirai-web-export
+      IMAGE: ${{ inputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - name: Select the exact GPU-tested image
+        id: verified
+        run: |
+          set -euo pipefail
+          image="$IMAGE"
+          if [[ -z "$image" ]]; then
+            image=$(jq -er .image mirai-gpu-stage.json)
+          fi
+          prefix="$REGION-docker.pkg.dev/$PROJECT/mirai-color/worker-candidate@"
+          [[ "$image" == "$prefix"* && "${image#"$prefix"}" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/170018803627/locations/global/workloadIdentityPools/mirai-github/providers/nameplate-main
+          service_account: mirai-github-deploy@gen-lang-client-0662309151.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Update only the live GPU job and verify its image
+        env:
+          VERIFIED_IMAGE: ${{ steps.verified.outputs.image }}
+        run: |
+          set -euo pipefail
+          before=$(gcloud run jobs describe "$JOB" --project="$PROJECT" --region="$REGION" --format=json)
+          if ! jq -e '.spec.template.spec.template.spec |
+            .nodeSelector["run.googleapis.com/accelerator"] == "nvidia-l4" and
+            (.containers | length == 1 and .[0].resources.limits["nvidia.com/gpu"] == "1")' <<<"$before" >/dev/null; then
+            echo 'Production does not have the expected existing NVIDIA L4 configuration.' >&2
+            exit 1
+          fi
+          previous=$(jq -er '.spec.template.spec.template.spec.containers[0].image' <<<"$before")
+          printf 'Previous GPU image: %s\n' "$previous" >> "$GITHUB_STEP_SUMMARY"
+          gcloud run jobs update "$JOB" --project="$PROJECT" --region="$REGION" \
+            --image="$VERIFIED_IMAGE" --command=python --args=/app/mirai/cloud_worker.py \
+            --update-env-vars=MIRAI_TRACKING=sam2 --quiet
+          after=$(gcloud run jobs describe "$JOB" --project="$PROJECT" --region="$REGION" --format=json)
+          jq -e --arg image "$VERIFIED_IMAGE" '
+            any(.status.conditions[]?; .type == "Ready" and .status == "True") and
+            (.spec.template.spec.template.spec.containers[0] |
+              .image == $image and .command == ["python"] and .args == ["/app/mirai/cloud_worker.py"])
+          ' <<<"$after" >/dev/null
+          printf 'Live GPU job image: %s\n' "$VERIFIED_IMAGE" >> "$GITHUB_STEP_SUMMARY"
