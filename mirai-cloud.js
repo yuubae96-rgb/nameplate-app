@@ -317,7 +317,6 @@
 
   async function refreshGallery(force = false) {
     if (document.hidden || gallerySupported === false || !id || galleryRequest ||
-        (gallerySupported && !gallery.open && !force) ||
         (!force && Date.now() < galleryRefreshAt)) return;
     galleryRefreshAt = Date.now() + 12_000;
     galleryRequest = request(referencePath());
@@ -368,24 +367,25 @@
   const manageJobs = document.getElementById('miraiManageJobs');
   const purgeHistory = document.getElementById('miraiPurgeHistory');
   const controlsStatus = document.getElementById('miraiControlsStatus');
-  let controlsAvailable;
+  let purgeAvailable;
+  let cancelPending = false;
   let currentState;
 
   function showControls() {
     stopJob.hidden = currentState !== 'running' && currentState !== 'cancelling';
-    stopJob.disabled = !controlsAvailable || currentState === 'cancelling';
-    stopJob.textContent = currentState === 'cancelling' ? '中止処理中…' : controlsAvailable ? 'この動画の処理を中止する' : '中止機能に接続できません';
+    stopJob.disabled = cancelPending || currentState === 'cancelling';
+    stopJob.textContent = currentState === 'cancelling' || cancelPending ? '中止処理中…' : 'この動画の処理を中止する';
     purgeJob.hidden = !['completed', 'failed', 'cancelled'].includes(currentState);
-    purgeJob.disabled = !controlsAvailable;
+    purgeJob.disabled = !purgeAvailable;
   }
 
   async function checkControls() {
     try {
       const response = await request('/job-controls');
       const capabilities = await response.json();
-      controlsAvailable = capabilities.cancel === true && capabilities.purge === true;
+      purgeAvailable = capabilities.purge === true;
     } catch {
-      controlsAvailable = false;
+      purgeAvailable = false;
     }
     showControls();
   }
@@ -405,19 +405,28 @@
     key = keyInput.value.trim();
     if (!key) throw new Error('クラウド処理のアクセスキーを入力してください。');
     await checkControls();
-    purgeHistory.hidden = !controlsAvailable;
-    controlsStatus.textContent = controlsAvailable
+    purgeHistory.hidden = !purgeAvailable;
+    controlsStatus.textContent = purgeAvailable
       ? '削除の対象は完了・失敗・中止済みのジョブです。実行中の動画は中止完了後に削除できます。'
       : 'クラウドの管理機能に接続できませんでした。クラウド側の更新とアクセスキーをご確認ください。';
   });
 
-  stopJob.onclick = () => controlAction(stopJob, async () => {
-    if (!window.confirm('この動画のカラー化を中止しますか？')) return;
-    await request('/jobs/' + id + '/cancel', {method: 'POST'});
-    controlsStatus.textContent = '中止をリクエストしました。実行中の工程が止まるまでお待ちください。';
-    currentState = 'cancelling';
+  stopJob.onclick = async () => {
+    if (currentState !== 'running' || cancelPending ||
+        !window.confirm('この動画のカラー化を中止しますか？')) return;
+    cancelPending = true;
     showControls();
-  });
+    try {
+      await request('/jobs/' + id + '/cancel', {method: 'POST'});
+      if (currentState === 'running') currentState = 'cancelling';
+      controlsStatus.textContent = '中止を受け付けました。クラウドの終了確認を待っています。';
+    } catch (error) {
+      controlsStatus.textContent = '中止を受け付けたか確認できません。' + error.message;
+    } finally {
+      cancelPending = false;
+      showControls();
+    }
+  };
 
   purgeJob.onclick = () => controlAction(purgeJob, async () => {
     if (!window.confirm('この動画のアップロード元、基準画像、完成動画をクラウドからすべて削除しますか？')) return;
@@ -552,6 +561,8 @@
             lastCheck.textContent += ' ｜ GPUの最終報告 ' +
               new Date(p.updatedAt * 1000).toLocaleTimeString('ja-JP');
           }
+          const ready = galleryShots.reduce((count, shot) => count + shot.images.length, 0);
+          if (ready > 0) status.textContent += ' ｜ 取得できた基準写真 ' + ready + '枚';
           refreshGallery();
         } else if (state === 'cancelling') {
           status.textContent = '処理の中止を待っています…';
