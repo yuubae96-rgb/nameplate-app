@@ -37,7 +37,23 @@
 
   let lastProgress = null;
   let observedRunningAt = 0;
-  function showProgress(progress, completed = false) {
+  function workerActivity(progress, firstSeenAt, now = Date.now()) {
+    const updatedAt = Number.isFinite(progress?.updatedAt) && progress.updatedAt > 0
+      ? progress.updatedAt * 1000 : null;
+    const age = Math.max(0, Math.floor((now - (updatedAt ?? firstSeenAt)) / 1000));
+    if (age >= 120) {
+      return {step: '最終報告の工程', message: '更新が途絶えています。処理が続いているか確認できません。' +
+        (updatedAt === null ? ' GPUの初回報告を待っています。' : ' 最後のGPU報告は ' + age + ' 秒前です。')};
+    }
+    if (updatedAt === null) {
+      return {step: '時刻未確認', message: progress ?
+        '工程を受信しました。GPUの更新時刻は未確認です。' :
+        '受付済み。GPUの初回報告を待っています（確認開始から ' + age + ' 秒）。'};
+    }
+    return {step: '最終報告の工程', message: 'GPUから工程報告あり（' + age + ' 秒前）。'};
+  }
+
+  function showProgress(progress, completed = false, currentStep = '最終報告の工程') {
     progressPanel.hidden = false;
     const index = stages.findIndex(stage => stage.id === progress?.stage);
     const stage = stages[index];
@@ -52,14 +68,15 @@
     stageRows.forEach((row, i) => {
       const current = !completed && i === index;
       row.textContent = stages[i].label + (completed || i < index ? '（完了）' :
-        current ? '（処理中）' : index < 0 ? '（工程報告待ち）' : '（未開始）');
+        current ? '（' + currentStep + '）' : index < 0 ? '（工程報告待ち）' : '（未開始）');
       if (current) row.setAttribute('aria-current', 'step');
       else row.removeAttribute('aria-current');
     });
+    status.textContent = '';
     if (stage && !completed) {
       status.textContent = '工程 ' + (index + 1) + ' / ' + stages.length + '　' + stage.label +
         (measured && progress.total > 1 ? '　全体の基準画像・フレーム ' + progress.done + ' / ' + progress.total : '');
-      if (Number.isFinite(progress.shot) && Number.isFinite(progress.shotTotal)) {
+      if ([progress.shot, progress.shots, progress.shotDone, progress.shotTotal].every(Number.isFinite)) {
         status.textContent += ' ｜ 場面 ' + progress.shot + ' / ' + progress.shots +
           ' ｜ 基準画像 ' + progress.shotDone + ' / ' + progress.shotTotal + '枚';
       }
@@ -527,19 +544,13 @@
           backgroundNotice.hidden = false;
           if (!observedRunningAt) observedRunningAt = Date.now();
           if (jobInfo.progress?.stage) lastProgress = jobInfo.progress;
-          const p = jobInfo.progress?.stage ? jobInfo.progress : lastProgress;
-          showProgress(p);
-          const age = Number.isFinite(p?.updatedAt) ? Math.max(0, Math.floor(Date.now()/1000 - p.updatedAt)) : null;
-          if (!jobInfo.progress?.stage) {
-            const elapsed = Math.floor((Date.now() - observedRunningAt)/1000);
-            status.textContent = 'クラウド接続：正常。処理依頼：受付済み。GPUの工程報告：未受信。確認開始から ' + elapsed + ' 秒。' + (elapsed >= 120 ? ' 報告が2分以上ありません。GPUの起動待ち・停止・報告機能の不具合を区別できません。再実行せず確認してください。' : ' GPUの起動・工程報告を待っています。');
-            if (p) status.textContent += ' 下記は最後に取得した進捗です。';
-          } else if (age !== null) {
-            status.textContent += ' ｜ 工程報告 ' + age + ' 秒前' + (age >= 120 ? '（更新遅延：GPU停止とは断定できません）' : '');
-          }
-          if (Number.isFinite(jobInfo.progress?.updatedAt)) {
-            lastCheck.textContent += ' ｜ 工程データ更新 ' +
-              new Date(jobInfo.progress.updatedAt * 1000).toLocaleTimeString('ja-JP');
+          const p = lastProgress;
+          const activity = workerActivity(jobInfo.progress?.stage ? p : null, observedRunningAt);
+          showProgress(p, false, activity.step);
+          status.textContent = activity.message + (status.textContent ? ' ｜ ' + status.textContent : '');
+          if (Number.isFinite(p?.updatedAt)) {
+            lastCheck.textContent += ' ｜ GPUの最終報告 ' +
+              new Date(p.updatedAt * 1000).toLocaleTimeString('ja-JP');
           }
           refreshGallery();
         } else if (state === 'cancelling') {
