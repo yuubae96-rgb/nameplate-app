@@ -38,6 +38,24 @@ jobs:
         run: |
           set -euo pipefail
           image=$(jq -er .gateway mirai-release.json)
+          service=$(gcloud run services describe mirai-web --project="$PROJECT" \
+            --region="$REGION" --format=json)
+          active=$(jq -er '.status.traffic | map(select(.percent == 100)) |
+            if length == 1 then .[0].revisionName else error("No single live revision") end' <<<"$service")
+          latest=$(jq -er .status.latestReadyRevisionName <<<"$service")
+          revision_config() {
+            gcloud run revisions describe "$1" --project="$PROJECT" --region="$REGION" --format=json |
+              jq -cS '{spec: (.spec | del(.containers[].image)),
+                annotations: ((.metadata.annotations // {}) | with_entries(select(
+                  .key | test("^(autoscaling|run)\\.knative\\.dev/") and
+                  (test("/(client-name|client-version|operation-id|creator|lastModifier)$") | not))))}'
+          }
+          active_config=$(revision_config "$active")
+          latest_config=$(revision_config "$latest")
+          if [[ "$active_config" != "$latest_config" ]]; then
+            echo "Live and latest Cloud Run revisions have different runtime settings." >&2
+            exit 1
+          fi
           revision=$(gcloud run deploy mirai-web \
             --project="$PROJECT" --region="$REGION" --image="$image" \
             --no-traffic --revision-suffix="ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --format='value(status.latestCreatedRevisionName)')
