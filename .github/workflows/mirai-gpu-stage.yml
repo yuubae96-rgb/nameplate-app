@@ -5,6 +5,12 @@ on:
     paths:
       - 'mirai-gpu-stage.json'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      image:
+        description: Immutable GPU candidate image from the build job
+        type: string
+        required: true
 permissions:
   contents: read
   id-token: write
@@ -19,17 +25,24 @@ jobs:
       PROJECT: gen-lang-client-0662309151
       REGION: asia-southeast1
       JOB: mirai-mask-v2-check
+      CANDIDATE_IMAGE: ${{ inputs.image }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate immutable candidate image and test program
+        id: manifest
         run: |
           set -euo pipefail
+          input=$(jq -n --arg image "$CANDIDATE_IMAGE" '{image: $image}')
+          if [[ -z "$CANDIDATE_IMAGE" ]]; then
+            input=$(cat mirai-gpu-stage.json)
+          fi
           prefix="$REGION-docker.pkg.dev/$PROJECT/mirai-color/worker-candidate@"
           jq -e --arg prefix "$prefix" '
             type == "object" and length == 1 and
             (.image | type == "string" and startswith($prefix) and
               (ltrimstr($prefix) | test("^sha256:[a-f0-9]{64}$")))
-          ' mirai-gpu-stage.json >/dev/null
+          ' <<<"$input" >/dev/null
+          printf 'image=%s\n' "$(jq -er .image <<<"$input")" >> "$GITHUB_OUTPUT"
           python3 -m py_compile .github/mirai/check_gpu_export.py
       - uses: google-github-actions/auth@v2
         with:
@@ -38,9 +51,10 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
       - name: Deploy candidate to the existing GPU test job
         id: candidate
+        env:
+          IMAGE: ${{ steps.manifest.outputs.image }}
         run: |
           set -euo pipefail
-          image=$(jq -er .image mirai-gpu-stage.json)
           gcloud run jobs describe "$JOB" --project="$PROJECT" --region="$REGION" --format=json |
             jq -e '.spec.template.spec.template.spec |
               .nodeSelector["run.googleapis.com/accelerator"] == "nvidia-l4" and
@@ -48,7 +62,7 @@ jobs:
           result=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
           program=$(base64 -w0 .github/mirai/check_gpu_export.py)
           gcloud run jobs update "$JOB" --project="$PROJECT" --region="$REGION" \
-            --image="$image" --command=python \
+            --image="$IMAGE" --command=python \
             --args="^|^-c|import base64;exec(base64.b64decode('$program'))" \
             --update-env-vars="MIRAI_JOB_ID=$result,MIRAI_TRACKING=sam2" \
             --tasks=1 --max-retries=0 --task-timeout=35m --quiet

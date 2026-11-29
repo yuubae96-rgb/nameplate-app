@@ -4,7 +4,6 @@ on:
     branches: [main]
     paths:
       - 'mirai-gpu/**'
-      - '.github/workflows/mirai-gpu-build.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +35,8 @@ jobs:
           python -m unittest -v test_pipeline test_export_integration test_palette_evidence
   build:
     needs: validate
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -64,12 +65,22 @@ jobs:
             { echo 'Candidate image upload requires Artifact Registry Writer on mirai-color.' >&2; exit 1; }
       - uses: docker/setup-buildx-action@v3
       - name: Build and publish candidate image
+        id: publish
         run: |
           set -euo pipefail
           gcloud auth configure-docker "$REGISTRY" --quiet
           metadata=$(mktemp)
-          docker buildx build --platform linux/amd64 --push \
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push \
             --tag "$IMAGE_REPO/worker-candidate:$GITHUB_SHA" \
             --metadata-file "$metadata" mirai-gpu
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          printf 'image=%s/worker-candidate@%s\n' "$IMAGE_REPO" "$digest" >> "$GITHUB_OUTPUT"
           printf 'GPU candidate: `%s/worker-candidate@%s`\n' "$IMAGE_REPO" "$digest" >> "$GITHUB_STEP_SUMMARY"
+  stage:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/mirai-gpu-stage.yml
+    with:
+      image: ${{ needs.build.outputs.image }}
