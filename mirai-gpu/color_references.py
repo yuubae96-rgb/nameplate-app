@@ -72,6 +72,10 @@ def post_vertex(endpoint, payload):
         time.sleep(wait)
 
 
+class ReferenceImageError(ValueError):
+    """The image service did not produce a usable reference."""
+
+
 def request_image(endpoint, jpeg, ratio):
     encoded = base64.b64encode(jpeg).decode()
     if endpoint.startswith("https://aiplatform.googleapis.com/"):
@@ -97,10 +101,10 @@ def request_image(endpoint, jpeg, ratio):
             reasons = [candidate.get("finishReason", "UNKNOWN") for candidate in candidates]
             print(f"Vertex AI returned no image; finish reasons={reasons}; block reason={blocked}", flush=True)
             if blocked or any(reason in {"SAFETY", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "PROHIBITED_CONTENT", "RECITATION", "IMAGE_RECITATION", "BLOCKLIST", "SPII"} for reason in reasons):
-                raise ValueError("Vertex AI blocked this source reference")
+                raise ReferenceImageError("Vertex AI rejected the reference image")
             if attempt < 2:
                 time.sleep(10 * (attempt + 1))
-        return None
+        raise ReferenceImageError("Vertex AI returned no image after three attempts")
 
     request = Request(endpoint, data=json.dumps({
         "action": "generateImage", "prompt": PROMPT, "aspectRatio": ratio,
@@ -123,7 +127,7 @@ def generate(source, endpoint):
     padded.save(encoded, format="JPEG", quality=95)
     data = request_image(endpoint, encoded.getvalue(), ratio)
     if not isinstance(data, str) or not data:
-        raise ValueError("Image service did not return a colored image")
+        raise ReferenceImageError("Image service did not return a colored image")
     with Image.open(io.BytesIO(base64.b64decode(data, validate=True))) as returned:
         if abs(math.log(returned.width / returned.height / RATIOS[ratio])) > 0.08:
             raise ValueError("Image service returned an incompatible aspect ratio")
@@ -149,7 +153,12 @@ def color_references(manifest_path, output, endpoint, reference_cache=None):
             if not target.exists():
                 data = reference_cache(name) if reference_cache else None
                 if data is None:
-                    data = generate(source, endpoint)
+                    try:
+                        data = generate(source, endpoint)
+                    except ReferenceImageError as error:
+                        raise ReferenceImageError(
+                            f"Shot {index + 1}, frame {reference['frame'] + 1}: {error}"
+                        ) from error
                     if reference_cache:
                         reference_cache(name, data)
                 atomic_write(target, data)
