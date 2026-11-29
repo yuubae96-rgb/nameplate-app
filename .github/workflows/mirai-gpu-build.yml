@@ -1,0 +1,75 @@
+name: Mirai GPU candidate build
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mirai-gpu/**'
+      - '.github/workflows/mirai-gpu-build.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mirai-gpu-candidate
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mirai-gpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependencies
+        run: |
+          python -m pip install numpy opencv-python-headless pillow requests google-cloud-storage
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ffmpeg
+          fi
+      - name: Run GPU pipeline CPU regression tests
+        run: |
+          python -m compileall -q .
+          python -m unittest -v test_pipeline test_export_integration test_palette_evidence
+  build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REGISTRY: asia-southeast1-docker.pkg.dev
+      IMAGE_REPO: asia-southeast1-docker.pkg.dev/gen-lang-client-0662309151/mirai-color
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/170018803627/locations/global/workloadIdentityPools/mirai-github/providers/nameplate-main
+          service_account: mirai-github-deploy@gen-lang-client-0662309151.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Check candidate registry upload permission
+        run: |
+          set -euo pipefail
+          token=$(gcloud auth print-access-token)
+          curl --fail-with-body --silent --show-error \
+            --header "Authorization: Bearer $token" \
+            --header 'Content-Type: application/json' \
+            --data '{"permissions":["artifactregistry.repositories.uploadArtifacts"]}' \
+            'https://artifactregistry.googleapis.com/v1/projects/gen-lang-client-0662309151/locations/asia-southeast1/repositories/mirai-color:testIamPermissions' |
+            jq -e '(.permissions // []) | index("artifactregistry.repositories.uploadArtifacts") != null' ||
+            { echo 'Candidate image upload requires Artifact Registry Writer on mirai-color.' >&2; exit 1; }
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and publish candidate image
+        run: |
+          set -euo pipefail
+          gcloud auth configure-docker "$REGISTRY" --quiet
+          metadata=$(mktemp)
+          docker buildx build --platform linux/amd64 --push \
+            --tag "$IMAGE_REPO/worker-candidate:$GITHUB_SHA" \
+            --metadata-file "$metadata" mirai-gpu
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          printf 'GPU candidate: `%s/worker-candidate@%s`\n' "$IMAGE_REPO" "$digest" >> "$GITHUB_STEP_SUMMARY"
