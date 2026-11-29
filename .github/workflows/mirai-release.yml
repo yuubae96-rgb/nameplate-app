@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'mirai-release.json'
+      - '.github/workflows/mirai-release.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,27 +39,42 @@ jobs:
         run: |
           set -euo pipefail
           image=$(jq -er .gateway mirai-release.json)
-          service=$(gcloud run services describe mirai-web --project="$PROJECT" \
-            --region="$REGION" --format=json)
+          export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          gcloud run services describe mirai-web --project="$PROJECT" --region="$REGION" \
+            --format=json > "$work/service.json"
           active=$(jq -er '.status.traffic | map(select(.percent == 100)) |
-            if length == 1 then .[0].revisionName else error("No single live revision") end' <<<"$service")
-          latest=$(jq -er .status.latestReadyRevisionName <<<"$service")
-          revision_config() {
-            gcloud run revisions describe "$1" --project="$PROJECT" --region="$REGION" --format=json |
-              jq -cS '{spec: (.spec | del(.containers[].image)),
-                annotations: ((.metadata.annotations // {}) | with_entries(select(
-                  .key | test("^(autoscaling|run)\\.knative\\.dev/") and
-                  (test("/(client-name|client-version|operation-id|creator|lastModifier)$") | not))))}'
-          }
-          active_config=$(revision_config "$active")
-          latest_config=$(revision_config "$latest")
-          if [[ "$active_config" != "$latest_config" ]]; then
-            echo "Live and latest Cloud Run revisions have different runtime settings." >&2
-            exit 1
-          fi
-          revision=$(gcloud run deploy mirai-web \
-            --project="$PROJECT" --region="$REGION" --image="$image" \
-            --no-traffic --revision-suffix="ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --format='value(status.latestCreatedRevisionName)')
+            if length == 1 then .[0].revisionName else error("No single live revision") end' "$work/service.json")
+          gcloud run revisions describe "$active" --project="$PROJECT" --region="$REGION" \
+            --format=json > "$work/live.json"
+          revision="mirai-web-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          jq --arg image "$image" --arg revision "$revision" --slurpfile live "$work/live.json" '
+            . as $service |
+            if ($service.status.traffic | any(.revisionName == null)) or
+               ($live[0].spec.containers | length != 1) then
+              error("Cannot safely clone live configuration")
+            else
+              .spec.traffic = ($service.status.traffic | map({revisionName, percent, tag} |
+                with_entries(select(.value != null)))) |
+              .spec.template = {
+                metadata: {
+                  name: $revision,
+                  labels: (($live[0].metadata.labels // {}) | with_entries(select(
+                    .key | test("^(cloud\\.google\\.com|run\\.googleapis\\.com|serving\\.knative\\.dev)/") | not))),
+                  annotations: (($live[0].metadata.annotations // {}) | with_entries(select(
+                    .key | test("^(autoscaling|run)\\.knative\\.dev/") and
+                    (test("/(client-name|client-version|operation-id|creator|lastModifier)$") | not))))
+                },
+                spec: ($live[0].spec | .containers[0].image = $image)
+              } |
+              del(.status, .metadata.uid, .metadata.generation, .metadata.creationTimestamp,
+                .metadata.selfLink, .metadata.managedFields,
+                .metadata.annotations["run.googleapis.com/operation-id"])
+            end
+          ' "$work/service.json" > "$work/release.json"
+          gcloud run services replace "$work/release.json" --project="$PROJECT" --region="$REGION"
           test -n "$revision"
           gcloud run revisions describe "$revision" --project="$PROJECT" \
             --region="$REGION" --format=json |
