@@ -1,0 +1,32 @@
+name: Mirai GPU staging status
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mirai-gpu-status.yml'
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/170018803627/locations/global/workloadIdentityPools/mirai-github/providers/nameplate-main
+          service_account: mirai-github-deploy@gen-lang-client-0662309151.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Read the latest staging execution status
+        run: |
+          set -euo pipefail
+          project=gen-lang-client-0662309151
+          region=asia-southeast1
+          execution=$(gcloud run jobs describe mirai-mask-v2-check --project="$project" --region="$region" \
+            --format='value(status.latestCreatedExecution.name)')
+          test -n "$execution"
+          gcloud run jobs executions describe "$execution" --project="$project" --region="$region" --format=json |
+            jq '{execution: .metadata.name, status: (.status | {startTime, completionTime, runningCount,
+              succeededCount, failedCount, conditions: [.conditions[]? | {type, status, reason, message}]})}' |
+            tee -a "$GITHUB_STEP_SUMMARY"
